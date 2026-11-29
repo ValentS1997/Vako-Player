@@ -11,7 +11,11 @@ import java.util.zip.GZIPOutputStream
 
 class SavedQueueStore(context: Context) {
     data class Entry(val localUri: String? = null, val remote: Track? = null)
-    data class Snapshot(val entries: List<Entry>, val index: Int = 0)
+    data class Snapshot(
+        val entries: List<Entry>, val index: Int = 0, val repeatMode: Int = 0,
+        val shuffle: Boolean = false, val remaining: List<Int> = emptyList(),
+        val history: List<Int> = emptyList()
+    )
 
     private val prefs = context.getSharedPreferences("rikko_saved_queues", Context.MODE_PRIVATE)
 
@@ -41,6 +45,9 @@ class SavedQueueStore(context: Context) {
     internal object Codec {
         fun encode(snapshot: Snapshot): String {
             val json = JSONObject().put("index", snapshot.index)
+                .put("repeatMode", snapshot.repeatMode).put("shuffle", snapshot.shuffle)
+                .put("remaining", JSONArray(snapshot.remaining))
+                .put("history", JSONArray(snapshot.history))
             val items = JSONArray()
             snapshot.entries.forEach { entry ->
                 val item = JSONObject()
@@ -74,8 +81,14 @@ class SavedQueueStore(context: Context) {
                     ))
                 }
             }
+            val valid = entries.indices
+            fun positions(key: String): List<Int> = json.optJSONArray(key)?.let { array ->
+                (0 until array.length()).map { array.optInt(it, -1) }.filter { it in valid }
+            } ?: emptyList()
             Snapshot(entries, if (entries.isEmpty()) 0 else
-                json.optInt("index", 0).coerceIn(0, entries.lastIndex))
+                json.optInt("index", 0).coerceIn(0, entries.lastIndex),
+                json.optInt("repeatMode", 0).coerceIn(0, 2), json.optBoolean("shuffle", false),
+                positions("remaining"), positions("history"))
         }.getOrNull()
     }
 }

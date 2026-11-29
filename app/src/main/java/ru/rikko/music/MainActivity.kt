@@ -121,6 +121,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.RejectedExecutionException
+import java.io.ByteArrayOutputStream
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -264,6 +265,7 @@ class MainActivity : ComponentActivity() {
     private var checkingUpdate by mutableStateOf(false)
     private var updateMessage by mutableStateOf("")
     private var updateUrl by mutableStateOf("")
+    private var playlistBackupStatus by mutableStateOf("")
     private var currentTitle by mutableStateOf("")
     private var currentArtist by mutableStateOf("")
     private var playing by mutableStateOf(false)
@@ -380,6 +382,55 @@ class MainActivity : ComponentActivity() {
             } catch (_: SecurityException) { }
             libraryStore.addUri(uri)
             refreshLibrary()
+        }
+    }
+
+    private val exportPlaylists = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) backgroundTask {
+            val result = runCatching {
+                val audio = libraryStore.playlistNames().map { PlaylistBackup.Playlist(it, libraryStore.playlistUris(it)) }
+                val video = VideoPlaylistStore(this).all().map { PlaylistBackup.Playlist(it.name, it.items) }
+                contentResolver.openOutputStream(uri)?.use { output ->
+                    output.write(PlaylistBackup.encode(PlaylistBackup.Data(audio, video)).toByteArray(Charsets.UTF_8))
+                } ?: error("Не удалось открыть файл для записи")
+                "Сохранено: ${audio.size} аудио и ${video.size} видео плейлистов"
+            }
+            postIfActive { playlistBackupStatus = result.getOrElse { "Ошибка экспорта: ${it.message}" } }
+        }
+    }
+
+    private val importPlaylists = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) backgroundTask {
+            val result = runCatching {
+                val bytes = ByteArrayOutputStream()
+                contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        require(bytes.size() + count <= 4_000_000) { "Файл резервной копии слишком большой" }
+                        bytes.write(buffer, 0, count)
+                    }
+                } ?: error("Не удалось открыть файл")
+                val data = PlaylistBackup.decode(bytes.toString(Charsets.UTF_8.name()))
+                val audioNames = libraryStore.playlistNames().toMutableSet()
+                val videoStore = VideoPlaylistStore(this)
+                val videoNames = videoStore.all().map { it.name }.toMutableSet()
+                data.audio.forEach { entry ->
+                    val name = PlaylistBackup.importedName(entry.name, audioNames)
+                    if (libraryStore.importPlaylist(name, entry.items)) audioNames.add(name)
+                }
+                data.video.forEach { entry ->
+                    val name = PlaylistBackup.importedName(entry.name, videoNames)
+                    videoStore.create(name, entry.items)
+                    videoNames.add(name)
+                }
+                "Импортировано: ${data.audio.size} аудио и ${data.video.size} видео плейлистов"
+            }
+            postIfActive {
+                playlistBackupStatus = result.getOrElse { "Ошибка импорта: ${it.message}" }
+                if (result.isSuccess) { playlistNames = libraryStore.playlistNames(); libraryRevision++ }
+            }
         }
     }
 
@@ -577,7 +628,8 @@ class MainActivity : ComponentActivity() {
         queue.map { item -> when (item) {
             is QueueItem.Local -> SavedQueueStore.Entry(localUri = item.song.uri.toString())
             is QueueItem.Remote -> SavedQueueStore.Entry(remote = item.track)
-        } }, queueIndex.coerceAtLeast(0)
+        } }, queueIndex.coerceAtLeast(0), repeatMode, shuffle,
+        shuffleRemaining.toList(), shuffleHistory.toList()
     )
 
     private fun restoreQueue(snapshot: SavedQueueStore.Snapshot, songs: List<LocalSong> = localSongs, keepPlayback: Boolean = false) {
@@ -606,7 +658,12 @@ class MainActivity : ComponentActivity() {
         cover = null
         currentPositionMs = if (activePlayback) player?.currentPosition ?: 0 else 0
         durationMs = if (prepared) player?.duration ?: 0 else 0
-        resetShuffleOrder()
+        repeatMode = snapshot.repeatMode
+        shuffle = snapshot.shuffle
+        if (restored.size == snapshot.entries.size) {
+            shuffleRemaining = snapshot.remaining.filter { it in restored.indices && it != queueIndex }.toMutableList()
+            shuffleHistory = snapshot.history.filter { it in restored.indices }.toMutableList()
+        } else resetShuffleOrder()
     }
 
     private fun search() {
@@ -1120,17 +1177,13 @@ class MainActivity : ComponentActivity() {
 
     private fun nextTrack(automatic: Boolean = false) {
         if (queue.isEmpty()) return
-        if (shuffle && shuffleRemaining.isEmpty() && repeatMode == 1) resetShuffleOrder()
-        val next = if (shuffle) {
-            if (shuffleRemaining.isEmpty()) queue.size else shuffleRemaining.removeAt(shuffleRemaining.indices.random())
-        } else queueIndex + 1
-        if (next >= queue.size) {
-            if (repeatMode == 1) queueIndex = 0
-            else { if (!automatic) status = "Конец очереди"; return }
-        } else {
-            if (shuffle) shuffleHistory.add(queueIndex)
-            queueIndex = next
+        val next = QueueNavigator.next(queueSnapshot(), automatic) ?: run {
+            if (!automatic) status = "Конец очереди"
+            return
         }
+        queueIndex = next.index
+        shuffleRemaining = next.remaining.toMutableList()
+        shuffleHistory = next.history.toMutableList()
         if (!automatic) playbackService?.recordSkipIfEarly()
         playQueueItem()
     }
@@ -1155,15 +1208,11 @@ class MainActivity : ComponentActivity() {
         if (prepared && (player?.currentPosition ?: 0) > 3000) {
             playbackService?.seekTo(0)
             currentPositionMs = 0
-        } else if (shuffle && shuffleHistory.isNotEmpty()) {
-            shuffleRemaining.add(queueIndex)
-            queueIndex = shuffleHistory.removeAt(shuffleHistory.lastIndex)
-            playQueueItem()
-        } else if (queueIndex > 0 && !shuffle) {
-            queueIndex--
-            playQueueItem()
-        } else if (repeatMode == 1 && queue.isNotEmpty()) {
-            queueIndex = queue.lastIndex
+        } else if (QueueNavigator.previous(queueSnapshot())?.also {
+            queueIndex = it.index
+            shuffleRemaining = it.remaining.toMutableList()
+            shuffleHistory = it.history.toMutableList()
+        } != null) {
             playQueueItem()
         } else if (prepared) {
             playbackService?.seekTo(0)
@@ -1411,7 +1460,8 @@ class MainActivity : ComponentActivity() {
             if (keepScreenOn && playing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        LaunchedEffect(queue, queueIndex, queueRestored) {
+        LaunchedEffect(queue, queueIndex, queueRestored, repeatMode, shuffle,
+            shuffleRemaining.toList(), shuffleHistory.toList()) {
             if (queueRestored) {
                 delay(350)
                 val snapshot = queueSnapshot()
@@ -2794,6 +2844,13 @@ class MainActivity : ComponentActivity() {
                         Text("Долгое нажатие выделяет трек для массовых действий.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(onClick = ::refreshLibrary) { Text("Обновить медиатеку") }
+                        Spacer(Modifier.height(12.dp))
+                        Text("Резервная копия плейлистов", style = MaterialTheme.typography.titleMedium)
+                        Text("Сохраняет названия и ссылки на локальные файлы без токена Яндекса. Для восстановления файлы должны оставаться доступными на устройстве.",
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { exportPlaylists.launch("vako-playlists.json") }) { Text("Экспортировать плейлисты") }
+                        TextButton(onClick = { importPlaylists.launch(arrayOf("application/json", "text/plain")) }) { Text("Импортировать плейлисты") }
+                        if (playlistBackupStatus.isNotBlank()) Text(playlistBackupStatus, style = MaterialTheme.typography.bodySmall)
                     }
                     3 -> {
                         Text("Режим повтора", style = MaterialTheme.typography.titleMedium)

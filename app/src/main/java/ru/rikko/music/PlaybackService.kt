@@ -143,7 +143,7 @@ class PlaybackService : Service() {
             }
             next.setOnCompletionListener {
                 updateSession()
-                listener?.onCompletion() ?: advanceOffline(1)
+                listener?.onCompletion() ?: advanceOffline(1, automatic = true)
             }
             next.setOnErrorListener { _, _, _ ->
                 updateSession()
@@ -296,15 +296,25 @@ class PlaybackService : Service() {
             .build()
     }
 
-    private fun advanceOffline(direction: Int) {
+    private fun advanceOffline(direction: Int, automatic: Boolean = false) {
         val saved = SavedQueueStore(this)
         val snapshot = saved.loadCurrent() ?: return
         if (snapshot.entries.isEmpty()) return
-        val index = (snapshot.index + direction).coerceIn(0, snapshot.entries.lastIndex)
-        if (index == snapshot.index && direction != 0) return
-        if (direction > 0) recordSkipIfEarly()
-        val entry = snapshot.entries[index]
-        saved.saveCurrent(snapshot.copy(index = index))
+        if (direction < 0 && prepared && (player?.currentPosition ?: 0) > 3000) {
+            seekTo(0)
+            return
+        }
+        val updated = when {
+            direction > 0 -> QueueNavigator.next(snapshot, automatic)
+            direction < 0 -> QueueNavigator.previous(snapshot)
+            else -> snapshot
+        } ?: run {
+            if (direction < 0 && prepared) seekTo(0)
+            return
+        }
+        if (direction > 0 && !automatic) recordSkipIfEarly()
+        val entry = updated.entries[updated.index]
+        saved.saveCurrent(updated)
         entry.localUri?.let { play(null, Uri.parse(it), titleForUri(Uri.parse(it)), "На устройстве"); return }
         val track = entry.remote ?: return
         Thread {

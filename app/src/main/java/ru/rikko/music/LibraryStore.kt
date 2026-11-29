@@ -174,6 +174,16 @@ class LibraryStore(private val context: Context) {
         return true
     }
 
+    fun importPlaylist(name: String, uris: List<String>): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        val json = playlistsJson()
+        if (json.has(clean)) return false
+        json.put(clean, JSONArray(uris.distinct()))
+        prefs.edit().putString("playlists", json.toString()).apply()
+        return true
+    }
+
     fun createPlaylistFromSongs(name: String, songs: List<LocalSong>): Boolean {
         val clean = name.trim()
         if (clean.isEmpty() || songs.isEmpty()) return false
