@@ -20,7 +20,7 @@ internal object QueueNavigator {
         if (pending.isEmpty()) return if (snapshot.repeatMode == 1) snapshot else null
         val chosen = choose(pending.size).coerceIn(0, pending.lastIndex)
         val next = pending.removeAt(chosen)
-        return snapshot.copy(index = next, remaining = pending, history = snapshot.history + current)
+        return snapshot.copy(index = next, remaining = pending, history = (snapshot.history + current).takeLast(500))
     }
 
     fun previous(snapshot: SavedQueueStore.Snapshot): SavedQueueStore.Snapshot? {
