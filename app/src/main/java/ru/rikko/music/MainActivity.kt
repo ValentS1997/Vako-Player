@@ -157,6 +157,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var tokenStore: TokenStore
     private lateinit var libraryStore: LibraryStore
+    private lateinit var playbackStatsStore: PlaybackStatsStore
     private lateinit var appPreferences: AppPreferences
     private lateinit var savedQueueStore: SavedQueueStore
     private var savedQueueNames by mutableStateOf<List<String>>(emptyList())
@@ -173,6 +174,7 @@ class MainActivity : ComponentActivity() {
     private var playlistsEnabled by mutableStateOf(true)
     private var foldersEnabled by mutableStateOf(true)
     private var recentEnabled by mutableStateOf(true)
+    private var frequentEnabled by mutableStateOf(true)
     private var albumsEnabled by mutableStateOf(true)
     private var artistsEnabled by mutableStateOf(true)
     private var genresEnabled by mutableStateOf(true)
@@ -226,6 +228,7 @@ class MainActivity : ComponentActivity() {
     private var playlist by mutableStateOf<List<Track>>(emptyList())
     private var localSongs by mutableStateOf<List<LocalSong>>(emptyList())
     private var recentUris by mutableStateOf<List<String>>(emptyList())
+    private var mostPlayed by mutableStateOf<List<PlaybackStats>>(emptyList())
     private var playlistNames by mutableStateOf<List<String>>(emptyList())
     private var libraryView by mutableStateOf(0)
     private var remoteView by mutableStateOf(0)
@@ -309,6 +312,7 @@ class MainActivity : ComponentActivity() {
             if (eqEnabled) startEqualizer()
             status = ""
             if (visualizerVisible || miniSpectrumEnabled) startVisualizer()
+            if (libraryView == 8) refreshMostPlayed()
         }
         override fun onCompletion() {
             playing = false
@@ -399,6 +403,7 @@ class MainActivity : ComponentActivity() {
         bindService(Intent(this, PlaybackService::class.java), playbackConnection, Context.BIND_AUTO_CREATE)
         tokenStore = TokenStore(this)
         libraryStore = LibraryStore(this)
+        playbackStatsStore = PlaybackStatsStore(this)
         appPreferences = AppPreferences(this)
         autoCollectionStore = AutoCollectionStore(this)
         autoCollections = autoCollectionStore.all()
@@ -418,6 +423,7 @@ class MainActivity : ComponentActivity() {
         foldersEnabled = appPreferences.enabled("folders")
         if (selectedFolder.isNotEmpty() && foldersEnabled) libraryView = 2
         recentEnabled = appPreferences.enabled("recent")
+        frequentEnabled = appPreferences.enabled("frequent")
         albumsEnabled = appPreferences.enabled("albums")
         artistsEnabled = appPreferences.enabled("artists")
         genresEnabled = appPreferences.enabled("genres")
@@ -545,6 +551,7 @@ class MainActivity : ComponentActivity() {
                 scanning = false
                 result.onSuccess { songs ->
                     localSongs = songs
+                    refreshMostPlayed()
                     if (!queueRestored) {
                         queueRestored = true
                         if (queue.isEmpty()) savedQueueStore.loadCurrent()?.let { restoreQueue(it, songs, keepPlayback = true) }
@@ -556,6 +563,13 @@ class MainActivity : ComponentActivity() {
                     refreshLibrary()
                 }
             }
+        }
+    }
+
+    private fun refreshMostPlayed() {
+        backgroundTask {
+            val result = runCatching { playbackStatsStore.mostPlayed() }
+            postIfActive { result.onSuccess { mostPlayed = it } }
         }
     }
 
@@ -1117,6 +1131,7 @@ class MainActivity : ComponentActivity() {
             if (shuffle) shuffleHistory.add(queueIndex)
             queueIndex = next
         }
+        if (!automatic) playbackService?.recordSkipIfEarly()
         playQueueItem()
     }
 
@@ -1361,6 +1376,7 @@ class MainActivity : ComponentActivity() {
         stopEqualizer()
         playbackService?.listener = null
         unbindService(playbackConnection)
+        if (::playbackStatsStore.isInitialized) playbackStatsStore.close()
         super.onDestroy()
     }
 
@@ -2150,6 +2166,7 @@ class MainActivity : ComponentActivity() {
                 (if (playlistsEnabled) listOf(1 to "Плейлисты") else emptyList()) +
                 (if (foldersEnabled) listOf(2 to "Папки") else emptyList()) +
                 (if (recentEnabled) listOf(3 to "Недавние") else emptyList()) +
+                (if (frequentEnabled) listOf(8 to "Часто") else emptyList()) +
                 (if (albumsEnabled) listOf(4 to "Альбомы") else emptyList()) +
                 (if (artistsEnabled) listOf(5 to "Исполнители") else emptyList()) +
                 (if (genresEnabled) listOf(6 to "Жанры") else emptyList()) +
@@ -2157,6 +2174,7 @@ class MainActivity : ComponentActivity() {
                 VakoChip(label, libraryView == index, onClick = {
                     libraryView = index; selectedPlaylist = ""; selectedBrowseGroup = ""
                     selectedLocalUris = emptySet(); browseSearch = ""
+                    if (index == 8) refreshMostPlayed()
                 })
             }
         }
@@ -2169,6 +2187,7 @@ class MainActivity : ComponentActivity() {
             1 -> PlaylistsView()
             2 -> FoldersView()
             3 -> RecentView()
+            8 -> FrequentView()
             4, 5, 6 -> BrowseGroupsView()
             else -> FavoritesView()
         }
@@ -2188,6 +2207,7 @@ class MainActivity : ComponentActivity() {
                     if (node == null) emptyList() else if (includeSubfolders) node.allSongs() else node.songs.toList()
                 }
                 3 -> recentUris.mapNotNull(byUri::get)
+                8 -> mostPlayed.mapNotNull { byUri[it.uri] }
                 4, 5, 6 -> LibraryBrowse.groups(localSongs, libraryView).firstOrNull { it.key == selectedBrowseGroup }?.songs.orEmpty()
                 else -> favoriteUris.mapNotNull(byUri::get)
             }
@@ -2479,6 +2499,27 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun FrequentView() {
+        val byUri = remember(localSongs) { localSongs.associateBy { it.uri.toString() } }
+        val entries = remember(localSongs, mostPlayed) { mostPlayed.mapNotNull { stats ->
+            byUri[stats.uri]?.let { song -> song to stats }
+        } }
+        val source = remember(entries) { entries.map { it.first } }
+        Text("Часто слушаю · ${entries.size}", fontWeight = FontWeight.SemiBold)
+        if (entries.isEmpty()) Text("Прослушивания локальных треков появятся здесь после запуска музыки",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(entries, key = { it.first.uri.toString() }) { (song, stats) ->
+                Column {
+                    LocalSongRow(song, source = source)
+                    Text("Прослушиваний: ${stats.plays}", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun FavoritesView() {
         val favorites = remember(localSongs, favoriteUris) {
             localSongs.filter { it.uri.toString() in favoriteUris }
@@ -2716,16 +2757,17 @@ class MainActivity : ComponentActivity() {
                             Triple("Плейлисты", playlistsEnabled, 1), Triple("Папки", foldersEnabled, 2),
                             Triple("Недавние", recentEnabled, 3), Triple("Альбомы", albumsEnabled, 4),
                             Triple("Исполнители", artistsEnabled, 5), Triple("Жанры", genresEnabled, 6),
-                            Triple("Избранное", favoritesEnabled, 7)
+                            Triple("Избранное", favoritesEnabled, 7), Triple("Часто", frequentEnabled, 8)
                         ).forEach { (label, checked, view) ->
                             SettingSwitch(label, if (view == 7) "Локальные отмеченные треки" else "Раздел медиатеки", checked) { enabled ->
-                                val key = listOf("", "playlists", "folders", "recent", "albums", "artists", "genres", "favorites")[view]
+                                val key = listOf("", "playlists", "folders", "recent", "albums", "artists", "genres", "favorites", "frequent")[view]
                                 appPreferences.setEnabled(key, enabled)
                                 when (view) {
                                     1 -> playlistsEnabled = enabled; 2 -> foldersEnabled = enabled
                                     3 -> recentEnabled = enabled; 4 -> albumsEnabled = enabled
                                     5 -> artistsEnabled = enabled; 6 -> genresEnabled = enabled
                                     7 -> favoritesEnabled = enabled
+                                    8 -> frequentEnabled = enabled
                                 }
                                 if (!enabled && libraryView == view) libraryView = 0
                             }

@@ -38,6 +38,8 @@ class PlaybackService : Service() {
     var listener: Listener? = null
     var player: MediaPlayer? = null
         private set
+    private var currentLocalUri: String? = null
+    private val playbackStats by lazy { PlaybackStatsStore(this) }
     var prepared = false
         private set
     var title = ""
@@ -121,6 +123,7 @@ class PlaybackService : Service() {
 
     fun play(url: String?, uri: Uri?, newTitle: String, newArtist: String) {
         releasePlayer()
+        currentLocalUri = uri?.toString()
         playWhenPrepared = true
         title = newTitle
         artist = newArtist
@@ -131,7 +134,9 @@ class PlaybackService : Service() {
             next.setAudioAttributes(audioAttributes)
             if (uri != null) next.setDataSource(this, uri) else next.setDataSource(url!!)
             next.setOnPreparedListener {
+                if (it !== player) return@setOnPreparedListener
                 prepared = true
+                currentLocalUri?.let { local -> runCatching { playbackStats.recordPlay(local) } }
                 if (playWhenPrepared) resume()
                 updateSession()
                 listener?.onPrepared(it.duration.coerceAtLeast(0))
@@ -217,6 +222,13 @@ class PlaybackService : Service() {
 
     fun refresh() = updateSession()
 
+    fun recordSkipIfEarly() {
+        val uri = currentLocalUri ?: return
+        if (prepared && (player?.currentPosition ?: Int.MAX_VALUE) < 30_000) {
+            runCatching { playbackStats.recordSkip(uri) }
+        }
+    }
+
     fun reset() {
         releasePlayer()
         updateSession()
@@ -235,6 +247,7 @@ class PlaybackService : Service() {
         abandonAudioFocus()
         player?.release()
         player = null
+        currentLocalUri = null
         prepared = false
     }
 
@@ -289,6 +302,7 @@ class PlaybackService : Service() {
         if (snapshot.entries.isEmpty()) return
         val index = (snapshot.index + direction).coerceIn(0, snapshot.entries.lastIndex)
         if (index == snapshot.index && direction != 0) return
+        if (direction > 0) recordSkipIfEarly()
         val entry = snapshot.entries[index]
         saved.saveCurrent(snapshot.copy(index = index))
         entry.localUri?.let { play(null, Uri.parse(it), titleForUri(Uri.parse(it)), "На устройстве"); return }
@@ -310,6 +324,7 @@ class PlaybackService : Service() {
     override fun onDestroy() {
         cancelSleepTimer()
         releasePlayer()
+        playbackStats.close()
         session.release()
         super.onDestroy()
     }
