@@ -1734,7 +1734,7 @@ class MainActivity : ComponentActivity() {
                     )
                     val matches = ownPlaylists.filter { it.title.contains(playlistSearch, ignoreCase = true) }
                     if (ownPlaylists.isEmpty()) Text(if (busy) "Загружаем плейлисты…" else "Плейлисты не найдены")
-                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
                         items(matches, key = { it.kind }) { item ->
                             TextButton(onClick = {
                                 val tracks = playlistPickerTracks
@@ -1775,7 +1775,7 @@ class MainActivity : ComponentActivity() {
                         } else status = "Плейлист с таким именем уже есть"
                     }, enabled = localPickerName.isNotBlank()) { Text("Создать с выбранными треками") }
                     if (status == "Плейлист с таким именем уже есть") Text(status)
-                    LazyColumn(Modifier.heightIn(max = 330.dp)) {
+                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
                         items(playlistNames) { name ->
                             TextButton(onClick = {
                                 libraryStore.addManyToPlaylist(name, localPlaylistPickerSongs)
@@ -1880,7 +1880,7 @@ class MainActivity : ComponentActivity() {
                         style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(moveSearch, onValueChange = { moveSearch = it },
                         label = { Text("Найти папку") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
                         items(candidates.filter { it.key.contains(moveSearch, true) }, key = { it.key }) { target ->
                             TextButton(onClick = {
                                 try {
@@ -1945,54 +1945,79 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AutoCollectionsScreen() {
         val selected = selectedAutoCollection
+        var actionsOpen by remember(selected?.name) { mutableStateOf(false) }
+        var renaming by remember(selected?.name) { mutableStateOf(false) }
+        var confirmDelete by remember(selected?.name) { mutableStateOf(false) }
         if (selected != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { selectedAutoCollection = null }) { Text("←") }
-                Text(selected.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-            }
-            Surface(shape = VakoUi.panel, color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(selected.name, fontWeight = FontWeight.SemiBold)
-                    Text("По любимым трекам · ${selected.tracks.size} треков · обновлено ${
+                Column(Modifier.weight(1f)) {
+                    Text(selected.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    Text("${selected.tracks.size} треков · обновлено ${
                         if (selected.updatedAt > 0) java.text.DateFormat.getDateInstance().format(java.util.Date(selected.updatedAt)) else "ранее"
-                    }", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Box {
+                    ActionIcon("⋮", "Действия с подборкой ${selected.name}", { actionsOpen = true })
+                    DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                        DropdownMenuItem(text = { Text("Переименовать") }, onClick = { actionsOpen = false; renaming = true })
+                        DropdownMenuItem(text = { Text("Обновить подборку") }, enabled = !autoCollectionBusy,
+                            onClick = { actionsOpen = false; refreshAutoCollection(selected) })
+                        DropdownMenuItem(text = { Text("Сохранить как плейлист Яндекс Музыки") }, enabled = !autoCollectionBusy,
+                            onClick = { actionsOpen = false; exportAutoCollection(selected) })
+                        DropdownMenuItem(text = { Text("Удалить локальную подборку") }, onClick = {
+                            actionsOpen = false; confirmDelete = true
+                        })
+                    }
                 }
             }
-            OutlinedTextField(value = autoRenameInput, onValueChange = { autoRenameInput = it },
-                label = { Text("Название подборки") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            TextButton(onClick = {
-                try {
-                    autoCollectionStore.rename(selected.name, autoRenameInput)
+            if (renaming) {
+                OutlinedTextField(value = autoRenameInput, onValueChange = { autoRenameInput = it },
+                    label = { Text("Название подборки") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row {
+                    TextButton(onClick = {
+                        try {
+                            autoCollectionStore.rename(selected.name, autoRenameInput)
+                            autoCollections = autoCollectionStore.all()
+                            selectedAutoCollection = autoCollections.firstOrNull { it.name == autoRenameInput.trim() }
+                            status = "Название сохранено на устройстве"
+                            renaming = false
+                        } catch (e: Exception) { status = e.message ?: "Не удалось переименовать" }
+                    }, enabled = autoRenameInput.trim().isNotBlank() && autoRenameInput.trim() != selected.name) { Text("Сохранить") }
+                    TextButton(onClick = { renaming = false }) { Text("Отмена") }
+                }
+            }
+            if (confirmDelete) AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("Удалить локальную подборку?") },
+                text = { Text("«${selected.name}» будет удалена с этого устройства. Плейлисты Яндекс Музыки останутся.") },
+                confirmButton = { TextButton(onClick = {
+                    confirmDelete = false
+                    autoCollectionStore.delete(selected.name)
                     autoCollections = autoCollectionStore.all()
-                    selectedAutoCollection = autoCollections.firstOrNull { it.name == autoRenameInput.trim() }
-                    status = "Название сохранено на устройстве"
-                } catch (e: Exception) { status = e.message ?: "Не удалось переименовать" }
-            }, enabled = autoRenameInput.trim().isNotBlank() && autoRenameInput.trim() != selected.name) {
-                Text("Переименовать")
-            }
-            Button(onClick = { refreshAutoCollection(selected) }, enabled = !autoCollectionBusy) { Text("Обновить подборку") }
-            FilledTonalButton(onClick = { exportAutoCollection(selected) }, enabled = !autoCollectionBusy) {
-                Text("Сохранить как плейлист Яндекс Музыки")
-            }
-            TextButton(onClick = {
-                autoCollectionStore.delete(selected.name)
-                autoCollections = autoCollectionStore.all()
-                selectedAutoCollection = null
-                status = "Подборка удалена с устройства"
-            }) { Text("Удалить локальную подборку", color = MaterialTheme.colorScheme.error) }
+                    selectedAutoCollection = null
+                    status = "Подборка удалена с устройства"
+                }) { Text("Удалить") } },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена") } }
+            )
             StatusLine()
             LazyColumn { items(selected.tracks, key = ::trackKey) { track -> TrackRow(track, selected.tracks) } }
         } else {
-            Text("Автоподборки", fontWeight = FontWeight.SemiBold)
-            Text("На основе любимых треков. До 10 подборок по 100 треков; хранятся только в Vako Player.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(value = autoCollectionName, onValueChange = { autoCollectionName = it },
-                label = { Text("Название новой подборки") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Button(onClick = ::generateAutoCollection,
-                enabled = !autoCollectionBusy && autoCollections.size < 10 && autoCollectionName.isNotBlank()) {
-                Text(if (autoCollectionBusy) "Подбираем…" else "Создать подборку")
+            var creating by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Автоподборки · ${autoCollections.size}/10", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                ActionIcon("＋", "Создать подборку", { creating = true }, enabled = autoCollections.size < 10)
+            }
+            if (creating) {
+                Text("На основе любимых треков · до 100 треков · только в Vako Player",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(value = autoCollectionName, onValueChange = { autoCollectionName = it },
+                    label = { Text("Название новой подборки") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row {
+                    TextButton(onClick = { generateAutoCollection(); creating = false },
+                        enabled = !autoCollectionBusy && autoCollections.size < 10 && autoCollectionName.isNotBlank()) { Text("Создать") }
+                    TextButton(onClick = { creating = false }) { Text("Отмена") }
+                }
             }
             StatusLine()
             LazyColumn { items(autoCollections, key = { it.name }) { collection ->
@@ -2021,12 +2046,10 @@ class MainActivity : ComponentActivity() {
             2 -> playlist
             else -> selectedAutoCollection?.tracks.orEmpty()
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Выбрано: ${selectedRemoteTracks.size}", modifier = Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            Text("Выбрано: ${selectedRemoteTracks.size}", maxLines = 1)
             TextButton(onClick = { selectedRemoteTracks = available.distinctBy(::trackKey) }) { Text("Все") }
             TextButton(onClick = { selectedRemoteTracks = emptyList() }) { Text("Снять") }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = {
                 appendToQueue(selectedRemoteTracks.map(QueueItem::Remote), false)
                 selectedRemoteTracks = emptyList()
@@ -2043,22 +2066,22 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun OwnPlaylistsScreen() {
         val item = selectedRemotePlaylist
+        var renaming by remember(item?.kind) { mutableStateOf(false) }
+        var selectedMenuOpen by remember(item?.kind) { mutableStateOf(false) }
         if (showLikedTracks) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showLikedTracks = false }) { Text("←") }
                 Text("Мне нравится", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                Text("${likedTracks.size}", style = MaterialTheme.typography.bodySmall)
+                ActionIcon("↓", "Скачать все любимые треки: ${likedTracks.size}",
+                    { downloadTracks(likedTracks, "Мне нравится") },
+                    enabled = likedTracks.isNotEmpty() && !bulkDownloading && !likedLoading)
                 ActionIcon("⟳", "Обновить любимые треки", ::refreshLikedTracks, enabled = !likedLoading)
             }
             if (likedProgress.isNotBlank()) Text(likedProgress, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon("↓", "Скачать все любимые треки: ${likedTracks.size}",
-                    { downloadTracks(likedTracks, "Мне нравится") },
-                    enabled = likedTracks.isNotEmpty() && !bulkDownloading && !likedLoading)
-                Text("Все ${likedTracks.size}", style = MaterialTheme.typography.bodySmall)
-                if (bulkDownloading) TextButton(onClick = { cancelBulk = true }) { Text("Остановить") }
-            }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (bulkDownloading) TextButton(onClick = { cancelBulk = true }) { Text("Остановить") }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(likedTracks, key = { "like:${trackKey(it)}" }) { track -> TrackRow(track, likedTracks) }
             }
         } else if (item == null) {
@@ -2111,22 +2134,33 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { selectedRemotePlaylist = null; remotePlaylistTracks = emptyList() }) { Text("←") }
                 Text(item.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${remotePlaylistTracks.size}", style = MaterialTheme.typography.bodySmall)
                 ActionIcon("↓", "Скачать весь плейлист: ${remotePlaylistTracks.size} треков", ::downloadOwnPlaylist,
                     enabled = !bulkDownloading && !busy && remotePlaylistTracks.isNotEmpty())
-                Text("Все ${remotePlaylistTracks.size}", style = MaterialTheme.typography.bodySmall)
-                if (bulkDownloading) TextButton(onClick = { cancelBulk = true }) { Text("Остановить") }
+                Box {
+                    ActionIcon("⋮", "Действия с плейлистом ${item.title}", { selectedMenuOpen = true }, enabled = !busy)
+                    DropdownMenu(expanded = selectedMenuOpen, onDismissRequest = { selectedMenuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Переименовать") }, onClick = {
+                            selectedMenuOpen = false; renaming = true
+                        })
+                        DropdownMenuItem(text = { Text("Удалить плейлист") }, onClick = {
+                            selectedMenuOpen = false; pendingDeleteRemotePlaylist = item
+                        })
+                    }
+                }
             }
-            OutlinedTextField(
-                value = renameInput, onValueChange = { renameInput = it },
-                label = { Text("Название плейлиста") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-            )
-            TextButton(onClick = ::renameOwnPlaylist, enabled = !busy && renameInput.isNotBlank() && renameInput != item.title) {
-                Text("Сохранить название в Яндекс Музыке")
+            if (bulkDownloading) TextButton(onClick = { cancelBulk = true }) { Text("Остановить") }
+            if (renaming) {
+                OutlinedTextField(value = renameInput, onValueChange = { renameInput = it },
+                    label = { Text("Название плейлиста") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row {
+                    TextButton(onClick = { renameOwnPlaylist(); renaming = false },
+                        enabled = !busy && renameInput.isNotBlank() && renameInput != item.title) { Text("Сохранить") }
+                    TextButton(onClick = { renaming = false }) { Text("Отмена") }
+                }
             }
             StatusLine()
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 itemsIndexed(remotePlaylistTracks, key = { index, track -> "$index:${track.trackId}" }) { index, track ->
                     TrackRow(track, remotePlaylistTracks, onRemove = { removeOwnTrack(index) })
                 }
@@ -2143,19 +2177,20 @@ class MainActivity : ComponentActivity() {
                 searchResultsBeforeArtist = emptyList()
             }) { Text("← К результатам поиска") }
         }
-        VakoSearchField(query, onValueChange = { query = it }, label = "Исполнитель или трек",
-            modifier = Modifier.fillMaxWidth(), onSearch = { if (!busy && query.isNotBlank()) search() })
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = ::search, enabled = !busy && query.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-            Text("Найти в Яндекс Музыке")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            VakoSearchField(query, onValueChange = { query = it }, label = "Исполнитель или трек",
+                modifier = Modifier.weight(1f), onSearch = { if (!busy && query.isNotBlank()) search() })
+            ActionIcon("⌕", "Найти в Яндекс Музыке", ::search, enabled = !busy && query.isNotBlank())
         }
         StatusLine()
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (artists.isNotEmpty()) {
                 item { Text("Исполнители", style = MaterialTheme.typography.titleMedium) }
                 items(artists) { artist ->
-                    Card(onClick = { openArtist(artist) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(artist.name, modifier = Modifier.padding(16.dp), fontWeight = FontWeight.SemiBold)
+                    Card(onClick = { openArtist(artist) }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                        Box(Modifier.fillMaxSize().padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                            Text(artist.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -2164,7 +2199,7 @@ class MainActivity : ComponentActivity() {
                     Text(
                         if (selectedArtist.isBlank()) "Треки" else "Треки: $selectedArtist",
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 12.dp)
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }
@@ -2174,18 +2209,16 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun YandexLinkScreen() {
-        Text("Плейлист, альбом или трек", style = MaterialTheme.typography.titleMedium)
-        OutlinedTextField(
-            value = linkInput, onValueChange = { linkInput = it },
-            label = { Text("Ссылка из Яндекс Музыки") },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(8.dp))
-        FilledTonalButton(onClick = ::openLink, enabled = !busy && linkInput.isNotBlank()) { Text("Открыть") }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = linkInput, onValueChange = { linkInput = it },
+                label = { Text("Ссылка на плейлист, альбом или трек") },
+                singleLine = true, modifier = Modifier.weight(1f))
+            ActionIcon("→", "Открыть ссылку Яндекс Музыки", ::openLink, enabled = !busy && linkInput.isNotBlank())
+        }
         StatusLine()
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (playlist.isNotEmpty()) {
-                item { Text("Треки", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }
+                item { Text("Треки · ${playlist.size}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp)) }
                 items(playlist) { track -> TrackRow(track, playlist) }
             }
         }
@@ -2384,31 +2417,38 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun PlaylistsView() {
         val revision = libraryRevision
+        var editing by remember(selectedPlaylist) { mutableStateOf(false) }
+        var confirmDelete by remember(selectedPlaylist) { mutableStateOf(false) }
         if (selectedPlaylist.isBlank()) {
-            OutlinedTextField(
-                value = newPlaylistName, onValueChange = { newPlaylistName = it },
-                label = { Text("Новый плейлист") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = {
-                val name = newPlaylistName.trim()
-                if (libraryStore.createPlaylist(name)) {
-                    playlistNames = libraryStore.playlistNames()
-                    selectedPlaylist = name
-                    localRenameInput = name
-                    newPlaylistName = ""
-                    libraryRevision++
-                } else status = "Введите новое название плейлиста"
-            }, enabled = newPlaylistName.isNotBlank()) { Text("Создать") }
-            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Плейлисты · ${playlistNames.size}", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                ActionIcon("＋", "Новый плейлист", { editing = true })
+            }
+            if (editing) {
+                OutlinedTextField(value = newPlaylistName, onValueChange = { newPlaylistName = it },
+                    label = { Text("Новый плейлист") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row {
+                    TextButton(onClick = {
+                        val name = newPlaylistName.trim()
+                        if (libraryStore.createPlaylist(name)) {
+                            playlistNames = libraryStore.playlistNames()
+                            selectedPlaylist = name
+                            localRenameInput = name
+                            newPlaylistName = ""
+                            libraryRevision++
+                            editing = false
+                        } else status = "Введите новое название плейлиста"
+                    }, enabled = newPlaylistName.isNotBlank()) { Text("Создать") }
+                    TextButton(onClick = { editing = false }) { Text("Отмена") }
+                }
+            }
             if (playlistNames.isEmpty()) Text("Плейлистов пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(playlistNames) { name ->
                     Surface(onClick = { selectedPlaylist = name; localRenameInput = name; selectedLocalUris = emptySet() },
                         modifier = Modifier.fillMaxWidth().vakoPanel(shape = VakoUi.row), shape = VakoUi.row,
                         color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("›", color = MaterialTheme.colorScheme.primary)
                         }
@@ -2416,34 +2456,56 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { selectedPlaylist = "" }) { Text("←") }
-                Text(selectedPlaylist, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = {
+                Text(selectedPlaylist, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                var menuOpen by remember { mutableStateOf(false) }
+                Box {
+                    ActionIcon("⋮", "Действия с плейлистом $selectedPlaylist", { menuOpen = true })
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Переименовать") }, onClick = { menuOpen = false; editing = true })
+                        DropdownMenuItem(text = { Text("Удалить") }, onClick = {
+                            menuOpen = false; confirmDelete = true
+                        })
+                    }
+                }
+            }
+            if (confirmDelete) AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("Удалить плейлист?") },
+                text = { Text("«$selectedPlaylist» будет удалён. Музыкальные файлы останутся на устройстве.") },
+                confirmButton = { TextButton(onClick = {
+                    confirmDelete = false
                     libraryStore.deletePlaylist(selectedPlaylist)
                     selectedPlaylist = ""
                     playlistNames = libraryStore.playlistNames()
                     libraryRevision++
-                }) { Text("Удалить") }
-            }
-            OutlinedTextField(
-                value = localRenameInput, onValueChange = { localRenameInput = it },
-                label = { Text("Название плейлиста") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                }) { Text("Удалить") } },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена") } }
             )
-            TextButton(onClick = {
-                if (libraryStore.renamePlaylist(selectedPlaylist, localRenameInput)) {
-                    selectedPlaylist = localRenameInput.trim()
-                    playlistNames = libraryStore.playlistNames()
-                    libraryRevision++
-                } else status = "Не удалось переименовать: такое имя уже есть"
-            }, enabled = localRenameInput.isNotBlank() && localRenameInput != selectedPlaylist) { Text("Переименовать") }
+            if (editing) {
+                OutlinedTextField(value = localRenameInput, onValueChange = { localRenameInput = it },
+                    label = { Text("Название плейлиста") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row {
+                    TextButton(onClick = {
+                        if (libraryStore.renamePlaylist(selectedPlaylist, localRenameInput)) {
+                            selectedPlaylist = localRenameInput.trim()
+                            playlistNames = libraryStore.playlistNames()
+                            libraryRevision++
+                            editing = false
+                        } else status = "Не удалось переименовать: такое имя уже есть"
+                    }, enabled = localRenameInput.isNotBlank() && localRenameInput != selectedPlaylist) { Text("Сохранить") }
+                    TextButton(onClick = { editing = false }) { Text("Отмена") }
+                }
+            }
             if (status.startsWith("Не удалось переименовать")) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val byUri = localSongs.associateBy { it.uri.toString() }
             val songs = remember(revision, selectedPlaylist, localSongs) {
                 libraryStore.playlistUris(selectedPlaylist).mapNotNull(byUri::get)
             }
             if (songs.isEmpty()) Text("Добавьте треки из раздела «Все»", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(songs, key = { it.uri.toString() }) { song -> LocalSongRow(song, selectedPlaylist, songs) }
             }
         }
@@ -2650,20 +2712,28 @@ class MainActivity : ComponentActivity() {
         val groups = remember(localSongs, mode) { LibraryBrowse.groups(localSongs, mode) }
         val selected = groups.firstOrNull { it.key == selectedBrowseGroup }
         if (selected != null) {
+            var actionsOpen by remember(selected.key) { mutableStateOf(false) }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { selectedBrowseGroup = ""; selectedLocalUris = emptySet() }) { Text("←") }
-                Text(selected.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.SemiBold)
-            }
-            Text("${trackCountLabel(selected.songs.size)} · ${LibraryBrowse.duration(selected.durationMs)}",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text(selected.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    Text("${trackCountLabel(selected.songs.size)} · ${LibraryBrowse.duration(selected.durationMs)}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 ActionIcon("▶", "Играть подборку", { selected.songs.firstOrNull()?.let { playLocal(it, selected.songs) } })
-                ActionIcon("⤨", "Перемешать подборку", {
-                    val shuffled = selected.songs.shuffled()
-                    shuffled.firstOrNull()?.let { playLocal(it, shuffled) }
-                })
-                ActionIcon("☷", "Добавить подборку в очередь", { appendToQueue(selected.songs.map(QueueItem::Local), false) })
+                Box {
+                    ActionIcon("⋮", "Действия с подборкой ${selected.title}", { actionsOpen = true })
+                    DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                        DropdownMenuItem(text = { Text("Перемешать подборку") }, onClick = {
+                            actionsOpen = false
+                            val shuffled = selected.songs.shuffled()
+                            shuffled.firstOrNull()?.let { playLocal(it, shuffled) }
+                        })
+                        DropdownMenuItem(text = { Text("Добавить в очередь") }, onClick = {
+                            actionsOpen = false; appendToQueue(selected.songs.map(QueueItem::Local), false)
+                        })
+                    }
+                }
             }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(selected.songs, key = { it.uri.toString() }) { song -> LocalSongRow(song, source = selected.songs) }
@@ -2828,14 +2898,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(settingsPage) { scroll.scrollTo(0) }
         Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
             if (settingsPage == 0) {
-                Text("Настройки Vako Player", style = MaterialTheme.typography.titleLarge)
                 SettingLink("Разделы приложения", "Показывать только нужные вкладки", 1)
                 SettingLink("Медиатека", "Сортировка, имена файлов и действия с треками", 2)
                 SettingLink("Воспроизведение", "Повтор, перемешивание, таймер и эквалайзер", 3)
                 SettingLink("Внешний вид", "Начальный экран, компактность и обложки", 4)
                 SettingLink("Яндекс Музыка и аккаунт", "Подключение, загрузка и любимые треки", 5)
                 if (videoEnabled) SettingLink("Видео", "Жесты и уровни яркости и громкости", 8)
-                Spacer(Modifier.height(16.dp))
                 TextButton(onClick = ::checkForUpdates, enabled = !checkingUpdate) { Text("Проверить обновление") }
                 if (updateMessage.isNotBlank()) Text(updateMessage, style = MaterialTheme.typography.bodySmall)
                 if (updateUrl.isNotBlank()) TextButton(onClick = {
@@ -2847,7 +2915,6 @@ class MainActivity : ComponentActivity() {
                     Text(listOf("", "Разделы приложения", "Медиатека", "Воспроизведение", "Внешний вид", "Яндекс Музыка и аккаунт", "Аккаунт", "Цвета темы", "Видео")[settingsPage],
                         style = MaterialTheme.typography.titleLarge)
                 }
-                Spacer(Modifier.height(8.dp))
                 when (settingsPage) {
                     8 -> {
                         val videoPrefs = remember { getSharedPreferences("vako_video", MODE_PRIVATE) }
@@ -3055,12 +3122,12 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SettingLink(title: String, description: String, page: Int) {
         Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).vakoPanel(shape = VakoUi.row)
-            .clickable { settingsPage = page }.padding(horizontal = 14.dp, vertical = 12.dp),
+            .clickable { settingsPage = page }.heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(description, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text("›", color = MaterialTheme.colorScheme.primary)
         }
@@ -3182,14 +3249,15 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SettingSwitch(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
         Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).vakoPanel(shape = VakoUi.row)
-            .clickable { onChange(!checked) }.padding(horizontal = 14.dp, vertical = 8.dp),
+            .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(description, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Switch(checked = checked, onCheckedChange = onChange)
+            Switch(checked = checked, onCheckedChange = onChange,
+                modifier = Modifier.width(56.dp).heightIn(min = 48.dp))
         }
     }
 
@@ -3221,7 +3289,7 @@ class MainActivity : ComponentActivity() {
             onDismissRequest = { showSavedQueues = false }, title = { Text("Сохранённые очереди") },
             text = { Column {
                 if (savedQueueNames.isEmpty()) Text("Пока нет сохранённых очередей")
-                LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                LazyColumn(Modifier.heightIn(max = 280.dp)) {
                     items(savedQueueNames, key = { it }) { name ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = {
@@ -3284,28 +3352,34 @@ class MainActivity : ComponentActivity() {
     private fun QueueScreen() {
         val listState = rememberLazyListState()
         var draggingIndex by remember { mutableStateOf(-1) }
+        var queueMenuOpen by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { showQueue = false },
                 modifier = Modifier.semantics { contentDescription = "Вернуться из очереди" }) { Text("←") }
             Text("Очередь · ${queue.size}", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-            TextButton(onClick = { showClearQueue = true }, enabled = queue.isNotEmpty()) {
-                Text("Очистить", color = MaterialTheme.colorScheme.error)
+            Box {
+                ActionIcon("⋮", "Действия с очередью", { queueMenuOpen = true })
+                DropdownMenu(expanded = queueMenuOpen, onDismissRequest = { queueMenuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Сохранить очередь") }, enabled = queue.isNotEmpty(), onClick = {
+                        queueMenuOpen = false; saveQueueName = ""; saveQueueError = ""; showSaveQueue = true
+                    })
+                    DropdownMenuItem(text = { Text("Загрузить сохранённую очередь") }, onClick = {
+                        queueMenuOpen = false; savedQueueNames = savedQueueStore.names(); showSavedQueues = true
+                    })
+                    DropdownMenuItem(text = { Text("Очистить очередь") }, enabled = queue.isNotEmpty(), onClick = {
+                        queueMenuOpen = false; showClearQueue = true
+                    })
+                }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { saveQueueName = ""; saveQueueError = ""; showSaveQueue = true },
-                enabled = queue.isNotEmpty()) { Text("Сохранить очередь") }
-            TextButton(onClick = { savedQueueNames = savedQueueStore.names(); showSavedQueues = true }) { Text("Загрузить") }
-        }
-        Text("Удерживайте трек и перетащите для смены порядка", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (queue.isEmpty()) Text("Очередь пуста", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             itemsIndexed(queue, key = { index, _ -> index }) { index, item ->
+                var itemMenuOpen by remember(index) { mutableStateOf(false) }
                 Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
                     .vakoPanel(active = index == queueIndex || index == draggingIndex, shape = VakoUi.row)
                     .padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(30.dp).height(56.dp).pointerInput(index, queue.size) {
+                    Box(Modifier.width(48.dp).height(56.dp).pointerInput(index, queue.size) {
                         var draggedItem: QueueItem? = null
                         var originalOffset = 0
                         detectDragGesturesAfterLongPress(
@@ -3331,7 +3405,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }, contentAlignment = Alignment.Center) {
                         Text("≡", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.semantics { contentDescription = "Перетащить трек ${index + 1}" })
+                            modifier = Modifier.semantics { contentDescription = "Удерживайте и перетащите трек ${index + 1}" })
                     }
                     Text("${index + 1}",
                         color = MaterialTheme.colorScheme.primary)
@@ -3353,18 +3427,18 @@ class MainActivity : ComponentActivity() {
                         Text(LibraryBrowse.duration(item.song.durationMs),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TextButton(onClick = { moveQueueItem(index, -1) }, enabled = index > 0,
-                        modifier = Modifier.semantics { contentDescription = "Поднять трек ${index + 1} в очереди" }) {
-                        Text("↑")
-                    }
-                    TextButton(onClick = { moveQueueItem(index, 1) }, enabled = index < queue.lastIndex,
-                        modifier = Modifier.semantics { contentDescription = "Опустить трек ${index + 1} в очереди" }) {
-                        Text("↓")
-                    }
-                    TextButton(onClick = { removeQueueItem(index) }, enabled = index != queueIndex,
-                        modifier = Modifier.semantics { contentDescription = "Удалить трек ${index + 1} из очереди" }) {
-                        Text("×", color = if (index != queueIndex) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box {
+                        ActionIcon("⋮", "Действия с треком ${index + 1} в очереди", { itemMenuOpen = true })
+                        DropdownMenu(expanded = itemMenuOpen, onDismissRequest = { itemMenuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Поднять") }, enabled = index > 0, onClick = {
+                                itemMenuOpen = false; moveQueueItem(index, -1)
+                            })
+                            DropdownMenuItem(text = { Text("Опустить") }, enabled = index < queue.lastIndex, onClick = {
+                                itemMenuOpen = false; moveQueueItem(index, 1)
+                            })
+                            DropdownMenuItem(text = { Text("Удалить из очереди") }, enabled = index != queueIndex,
+                                onClick = { itemMenuOpen = false; removeQueueItem(index) })
+                        }
                     }
                 }
             }
@@ -3373,6 +3447,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SoundScreen() {
+        val narrowControls = LocalConfiguration.current.screenWidthDp < 360 &&
+            LocalDensity.current.fontScale >= 1.25f
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { showSound = false }) { Text("←") }
             Text("Настройка звука", fontWeight = FontWeight.SemiBold)
@@ -3412,15 +3488,18 @@ class MainActivity : ComponentActivity() {
                 items(eqLevels.indices.toList()) { index ->
                     val frequency = eqFrequencies.getOrNull(index) ?: 0
                     val label = if (frequency >= 1000) "${frequency / 1000} кГц" else "$frequency Гц"
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, modifier = Modifier.width(72.dp), style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (narrowControls) Column(Modifier.width(58.dp)) {
+                            Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            Text("${eqLevels[index] / 100} дБ", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        } else Text(label, modifier = Modifier.width(72.dp), style = MaterialTheme.typography.bodySmall)
                         Slider(
                             value = eqLevels[index].toFloat(),
                             onValueChange = { setEqLevel(index, it.toInt().toShort()) },
                             valueRange = eqRange.first.toFloat()..eqRange.second.toFloat(),
                             modifier = Modifier.weight(1f)
                         )
-                        Text("${eqLevels[index] / 100} дБ", modifier = Modifier.width(52.dp), style = MaterialTheme.typography.bodySmall)
+                        if (!narrowControls) Text("${eqLevels[index] / 100} дБ", modifier = Modifier.width(52.dp), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -3431,7 +3510,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun StatusLine() {
         if (status.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(4.dp))
             Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (failedMediaEdits.isNotEmpty()) {
@@ -3440,17 +3519,18 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (downloading) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
         }
         if (bulkDownloading && bulkTotal > 0) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(
                 progress = { bulkDone.toFloat() / bulkTotal },
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        Spacer(Modifier.height(10.dp))
+        if (status.isNotBlank() || failedMediaEdits.isNotEmpty() || downloading || bulkDownloading)
+            Spacer(Modifier.height(4.dp))
     }
 
     @OptIn(ExperimentalFoundationApi::class)
@@ -3618,9 +3698,9 @@ class MainActivity : ComponentActivity() {
                 CurrentRemoteActions()
                 Text("${queueIndex + 1}/${queue.size}", style = MaterialTheme.typography.bodySmall)
             }
-            Spacer(Modifier.height(8.dp))
             Box(
                 Modifier.fillMaxWidth().weight(1f).vakoPanel(shape = VakoUi.shapes.extraLarge)
+                    .semantics { contentDescription = "Обложка или визуализация. Смахните влево или вправо, чтобы переключить вид" }
                     .pointerInput(visualizerVisible, visualizerStyle) {
                     var dragged = 0f
                     detectHorizontalDragGestures(
@@ -3642,9 +3722,6 @@ class MainActivity : ComponentActivity() {
                     Text("Нет обложки", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Text("${if (visualizerVisible && (visualizer != null || spectrum.isNotEmpty())) listOf("Спектр", "Осциллограф", "Круг", "Зеркало", "Искры", "Ленты")[visualizerStyle] else "Обложка"} · смахните изображение влево или вправо",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp))
             Text(currentTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(currentArtist, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3682,8 +3759,6 @@ class MainActivity : ComponentActivity() {
                 ActionIcon("⤨", "Перемешать", ::toggleShuffle, selected = shuffle)
                 ActionIcon(if (repeatMode == 2) "↻₁" else "↻", listOf("Повтор выключен", "Повтор всех", "Повтор одного")[repeatMode],
                     ::cycleRepeatMode, selected = repeatMode != 0)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 ActionIcon("☷", "Очередь", { closeNowPlaying(); showQueue = true; showSound = false })
                 ActionIcon("♫", "Настройки звука", { closeNowPlaying(); showSound = true; showQueue = false })
                 ActionIcon("◷", if (sleepDeadline > 0L) "Таймер: ${((sleepRemainingMs + 59_999L) / 60_000L)} мин" else "Таймер сна",
