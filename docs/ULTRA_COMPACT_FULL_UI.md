@@ -32,7 +32,9 @@ This branch builds on `codex/ultra-compact-ui` (PR #36). It changes Compose layo
 | Android lint | PASS |
 | Debug unit tests | PASS |
 | `git diff --check` | PASS |
-| 320 dp / fontScale 1.5 visual inspection | NOT RUN — requires emulator or authorized device session |
-| Physical phone, media libraries, playback, Yandex writes, PiP and performance | NOT RUN — no device test authorization in this handoff |
+| RMX5303 install over existing app | PASS — ADB install with data preserved after the user connected the phone for this check |
+| 320 dp / fontScale 1.5 visual inspection | PASS for library folder, settings root, Yandex search and own playlist, full audio player and queue; a wrapped search label was found and fixed |
+| Queue action menu | PASS — save/load/clear actions visible at 320 dp / fontScale 1.5; no action executed |
+| Physical playback, Yandex writes, PiP, large library performance and full TalkBack audit | NOT RUN |
 
-The static checks do not prove visual fit at every font scale or runtime behavior. Review the action locations above and run the v1.4 acceptance scenarios from the supplied pack before merging or releasing.
+The screenshots used for visual inspection remain outside the repository because they show personal media. The phone's original display size and font scale were restored after the narrow-screen check. This representative inspection does not prove visual fit on every screen or runtime behavior. Complete the remaining v1.4 acceptance scenarios before merging or releasing.

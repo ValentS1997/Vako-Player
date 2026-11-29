@@ -2134,6 +2134,7 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { selectedRemotePlaylist = null; remotePlaylistTracks = emptyList() }) { Text("←") }
                 Text(item.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(6.dp))
                 Text("${remotePlaylistTracks.size}", style = MaterialTheme.typography.bodySmall)
                 ActionIcon("↓", "Скачать весь плейлист: ${remotePlaylistTracks.size} треков", ::downloadOwnPlaylist,
                     enabled = !bulkDownloading && !busy && remotePlaylistTracks.isNotEmpty())
@@ -2170,6 +2171,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SearchScreen() {
+        val narrowControls = LocalConfiguration.current.screenWidthDp < 360 &&
+            LocalDensity.current.fontScale >= 1.25f
         if (selectedArtist.isNotBlank()) {
             TextButton(onClick = {
                 selectedArtist = ""
@@ -2178,7 +2181,7 @@ class MainActivity : ComponentActivity() {
             }) { Text("← К результатам поиска") }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            VakoSearchField(query, onValueChange = { query = it }, label = "Исполнитель или трек",
+            VakoSearchField(query, onValueChange = { query = it }, label = if (narrowControls) "Поиск" else "Исполнитель или трек",
                 modifier = Modifier.weight(1f), onSearch = { if (!busy && query.isNotBlank()) search() })
             ActionIcon("⌕", "Найти в Яндекс Музыке", ::search, enabled = !busy && query.isNotBlank())
         }
@@ -2209,9 +2212,11 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun YandexLinkScreen() {
+        val narrowControls = LocalConfiguration.current.screenWidthDp < 360 &&
+            LocalDensity.current.fontScale >= 1.25f
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(value = linkInput, onValueChange = { linkInput = it },
-                label = { Text("Ссылка на плейлист, альбом или трек") },
+                label = { Text(if (narrowControls) "Ссылка" else "Ссылка на плейлист, альбом или трек") },
                 singleLine = true, modifier = Modifier.weight(1f))
             ActionIcon("→", "Открыть ссылку Яндекс Музыки", ::openLink, enabled = !busy && linkInput.isNotBlank())
         }
