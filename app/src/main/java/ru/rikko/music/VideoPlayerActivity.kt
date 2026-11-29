@@ -35,6 +35,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -100,6 +101,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private var playlistIndex = -1
     private lateinit var previousButton: TextView
     private lateinit var nextButton: TextView
+    private var bookmarkOverlay: BookmarkMarkerOverlay? = null
     private val preferences by lazy { getSharedPreferences("vako_video", MODE_PRIVATE) }
     private val marks by lazy { VideoMarksStore(this) }
     private val controlsHandler = Handler(Looper.getMainLooper())
@@ -144,10 +146,14 @@ class VideoPlayerActivity : ComponentActivity() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePipParams()
             }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                updatePipParams()
+            }
             override fun onPlayerError(error: PlaybackException) {
                 Toast.makeText(this@VideoPlayerActivity, "Не удалось воспроизвести видео: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
             }
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) bookmarkOverlay?.invalidate()
                 if (state == Player.STATE_ENDED) {
                     preferences.edit().remove(videoUri.toString()).apply()
                     history.record(videoUri.toString(), titleView.text.toString(), 0L)
@@ -383,6 +389,14 @@ class VideoPlayerActivity : ComponentActivity() {
             addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(gestureOverlay, FrameLayout.LayoutParams(260.dp, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
+        playerView.findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.let { timeBar ->
+            bookmarkOverlay = BookmarkMarkerOverlay(this, timeBar, { player.duration },
+                { position -> player.seekTo(position); showControls() }, chrome.accent).also { overlay ->
+                videoContainer.addView(overlay, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            refreshBookmarkMarkers()
+        }
         fun navigationButton(label: String, description: String, offset: Int, action: () -> Unit): TextView = TextView(this).apply {
             text = label; textSize = 30f; setTextColor(chrome.accent)
             contentDescription = description
@@ -440,6 +454,7 @@ class VideoPlayerActivity : ComponentActivity() {
         savePosition()
         playlistIndex = index
         videoUri = Uri.parse(playlistItems[index])
+        refreshBookmarkMarkers()
         titleView.text = videoTitle(videoUri)
         subtitleUri = null
         zoom = 1f; panX = 0f; panY = 0f; applyZoom()
@@ -461,7 +476,14 @@ class VideoPlayerActivity : ComponentActivity() {
     private fun updateControls() {
         if (!::toolbar.isInitialized || !::previousButton.isInitialized) return
         toolbar.visibility = if (controlsVisible && !inPip) View.VISIBLE else View.GONE
+        bookmarkOverlay?.visibility = if (controlsVisible && !inPip) View.VISIBLE else View.GONE
+        bookmarkOverlay?.invalidate()
         updateNavigationButtons()
+    }
+
+    private fun refreshBookmarkMarkers() {
+        bookmarkOverlay?.setPositions(marks.bookmarks().filter { it.uri == videoUri.toString() }
+            .map(VideoBookmark::positionMs))
     }
 
     private fun showControls() {
@@ -485,6 +507,7 @@ class VideoPlayerActivity : ComponentActivity() {
             .setPositiveButton("Сохранить") { _, _ ->
                 marks.addBookmark(VideoBookmark(videoUri.toString(), titleView.text.toString(), position,
                     input.text.toString().trim()))
+                refreshBookmarkMarkers()
                 Toast.makeText(this, "Закладка сохранена", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Отмена", null).show()
@@ -506,9 +529,15 @@ class VideoPlayerActivity : ComponentActivity() {
 
     private fun updatePipParams() {
         if (!::player.isInitialized) return
-        val builder = PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).setActions(pipActions())
+        val builder = PictureInPictureParams.Builder().setAspectRatio(pipAspectRatio()).setActions(pipActions())
         if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(player.isPlaying)
         setPictureInPictureParams(builder.build())
+    }
+
+    private fun pipAspectRatio(): android.util.Rational {
+        val size = player.videoSize
+        val aspect = VideoPipAspect.choose(size.width, size.height, size.pixelWidthHeightRatio)
+        return android.util.Rational(aspect.width, aspect.height)
     }
 
     private fun handlePipActionInternal(action: String?) {
@@ -553,6 +582,11 @@ class VideoPlayerActivity : ComponentActivity() {
             .setItems(entries.toTypedArray()) { _, index -> action(index) }.show()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::videoUri.isInitialized) refreshBookmarkMarkers()
+    }
+
     override fun onPause() {
         finishSeekPreview(commit = false)
         savePosition()
@@ -570,7 +604,7 @@ class VideoPlayerActivity : ComponentActivity() {
         if (!packageManager.hasSystemFeature("android.software.picture_in_picture")) return
         updatePipParams()
         enteringPip = runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder()
-            .setAspectRatio(android.util.Rational(16, 9))
+            .setAspectRatio(pipAspectRatio())
             .setActions(pipActions())
             .build()) }.getOrDefault(false)
     }
