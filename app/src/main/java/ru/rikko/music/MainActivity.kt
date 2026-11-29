@@ -2835,12 +2835,31 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(8.dp))
                 when (settingsPage) {
                     8 -> {
-                        var levels by remember { mutableStateOf(getSharedPreferences("vako_video", MODE_PRIVATE).getBoolean("show_gesture_levels", true)) }
+                        val videoPrefs = remember { getSharedPreferences("vako_video", MODE_PRIVATE) }
+                        var levels by remember { mutableStateOf(videoPrefs.getBoolean("show_gesture_levels", true)) }
+                        var volumeMode by remember { mutableStateOf(videoPrefs.getInt("volume_mode", 0).coerceIn(0, 1)) }
+                        var tapSeek by remember { mutableStateOf(videoPrefs.getInt("tap_seek_seconds", 10)) }
+                        var holdSpeed by remember { mutableStateOf(videoPrefs.getFloat("hold_speed", 2f)) }
                         SettingSwitch("Показывать уровни при свайпах", "Шкалы яркости окна, громкости видео и перемотки", levels) { enabled ->
                             levels = enabled
-                            getSharedPreferences("vako_video", MODE_PRIVATE).edit().putBoolean("show_gesture_levels", enabled).apply()
+                            videoPrefs.edit().putBoolean("show_gesture_levels", enabled).apply()
                         }
-                        Text("Свайп слева меняет яркость только окна видео, справа — громкость самого видео. Щипок меняет масштаб, двумя пальцами можно перемещать увеличенное изображение.",
+                        Spacer(Modifier.height(10.dp))
+                        Text("Свайп справа меняет", style = MaterialTheme.typography.titleMedium)
+                        SettingChoice(listOf("Громкость видео", "Системная громкость"), volumeMode) { index ->
+                            volumeMode = index; videoPrefs.edit().putInt("volume_mode", index).apply()
+                        }
+                        Text("Двойное касание по краям", style = MaterialTheme.typography.titleMedium)
+                        val tapOptions = listOf(5, 10, 15, 30)
+                        SettingChoice(tapOptions.map { "$it с" }, tapOptions.indexOf(tapSeek)) { index ->
+                            tapSeek = tapOptions[index]; videoPrefs.edit().putInt("tap_seek_seconds", tapSeek).apply()
+                        }
+                        Text("Ускорение при удержании", style = MaterialTheme.typography.titleMedium)
+                        val holdOptions = listOf(1.5f, 2f, 2.5f, 3f)
+                        SettingChoice(holdOptions.map { "$it×" }, holdOptions.indexOf(holdSpeed)) { index ->
+                            holdSpeed = holdOptions[index]; videoPrefs.edit().putFloat("hold_speed", holdSpeed).apply()
+                        }
+                        Text("Свайп слева меняет яркость только окна видео. Щипок меняет масштаб, двумя пальцами можно перемещать увеличенное изображение. Субтитры выбираются в меню проигрывателя.",
                             style = MaterialTheme.typography.bodySmall)
                     }
                     1 -> {

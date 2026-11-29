@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
@@ -29,6 +30,7 @@ import android.os.Handler
 import android.os.Looper
 import java.lang.ref.WeakReference
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.media3.common.MediaItem
 import androidx.media3.common.C
@@ -36,11 +38,13 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.media3.common.util.UnstableApi
+import kotlin.math.roundToInt
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class VideoPlayerActivity : ComponentActivity() {
@@ -92,6 +96,12 @@ class VideoPlayerActivity : ComponentActivity() {
     private var lastMultiY = 0f
     private var pinchActive = false
     private var showGestureLevels = true
+    private var volumeMode = 0 // 0: player, 1: system music stream
+    private var systemVolumeAccumulator = 0f
+    private var tapSeekSeconds = 10
+    private var holdSpeedFactor = 2f
+    private var subtitleTextSize = 0.055f
+    private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private val history by lazy { VideoHistoryStore(this) }
     private var subtitleUri: Uri? = null
     private var holdSpeed = false
@@ -101,6 +111,15 @@ class VideoPlayerActivity : ComponentActivity() {
     private var playlistIndex = -1
     private lateinit var previousButton: TextView
     private lateinit var nextButton: TextView
+    private lateinit var unlockButton: TextView
+    private var controlsLocked = false
+    private val lockedBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            controlsLocked = false
+            isEnabled = false
+            showControls()
+        }
+    }
     private var bookmarkOverlay: BookmarkMarkerOverlay? = null
     private val preferences by lazy { getSharedPreferences("vako_video", MODE_PRIVATE) }
     private val marks by lazy { VideoMarksStore(this) }
@@ -116,15 +135,22 @@ class VideoPlayerActivity : ComponentActivity() {
     }
     private val subtitlePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val persistent = runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }.isSuccess
             subtitleUri = uri
+            if (persistent) preferences.edit().putString(subtitleKey(), uri.toString()).apply()
             val position = player.currentPosition
-            prepare(position)
+            val wasPlaying = player.isPlaying
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+            prepare(position, wasPlaying)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, lockedBack)
         videoUri = intent.data ?: run { finish(); return }
         activePlayer = WeakReference(this)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
@@ -141,6 +167,12 @@ class VideoPlayerActivity : ComponentActivity() {
         player = ExoPlayer.Builder(this).build()
         player.setSeekParameters(SeekParameters.EXACT)
         showGestureLevels = preferences.getBoolean("show_gesture_levels", true)
+        volumeMode = preferences.getInt("volume_mode", 0).coerceIn(0, 1)
+        subtitleUri = preferences.getString(subtitleKey(), null)?.let(Uri::parse)
+        selectedSpeed = preferences.getFloat("video_speed", 1f).coerceIn(0.25f, 3f)
+        tapSeekSeconds = preferences.getInt("tap_seek_seconds", 10).takeIf { it in listOf(5, 10, 15, 30) } ?: 10
+        holdSpeedFactor = preferences.getFloat("hold_speed", 2f).coerceIn(1.25f, 3f)
+        subtitleTextSize = preferences.getFloat("subtitle_size", 0.055f).coerceIn(0.035f, 0.09f)
         player.volume = preferences.getFloat("app_volume", 1f).coerceIn(0f, 1f)
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -173,17 +205,17 @@ class VideoPlayerActivity : ComponentActivity() {
             override fun onDown(e: MotionEvent): Boolean { gestureMode = 0; return true }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (!controlsVisible) { showControls(); return true }
                 if (zoom > 1f) {
                     zoom = 1f; panX = 0f; panY = 0f; applyZoom()
                     return true
                 }
                 val width = playerView.width.toFloat().coerceAtLeast(1f)
                 when {
-                    e.x < width / 3 -> player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0))
-                    e.x > width * 2 / 3 -> player.seekTo(player.currentPosition + 10_000)
+                    e.x < width / 3 -> player.seekTo((player.currentPosition - tapSeekSeconds * 1_000L).coerceAtLeast(0))
+                    e.x > width * 2 / 3 -> player.seekTo(player.currentPosition + tapSeekSeconds * 1_000L)
                     else -> if (player.isPlaying) player.pause() else player.play()
                 }
+                showControls()
                 return true
             }
 
@@ -192,7 +224,7 @@ class VideoPlayerActivity : ComponentActivity() {
                 val height = playerView.height.toFloat().coerceAtLeast(1f)
                 if (e.y in height * 0.15f..height * 0.85f && !holdSpeed) {
                     holdSpeed = true
-                    player.setPlaybackSpeed(2f)
+                    player.setPlaybackSpeed(holdSpeedFactor)
                 }
             }
 
@@ -205,6 +237,9 @@ class VideoPlayerActivity : ComponentActivity() {
                     if (horizontal && player.duration <= 0L) return false
                     gestureMode = if (horizontal) 3
                         else if (e1.x < playerView.width / 2f) 1 else 2
+                    if (gestureMode == 2 && volumeMode == 1) {
+                        systemVolumeAccumulator = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                    }
                     seekStart = player.currentPosition
                     seekPreview = seekStart
                     if (gestureMode == 3) {
@@ -238,14 +273,17 @@ class VideoPlayerActivity : ComponentActivity() {
                     window.attributes = attributes
                     showLevel("Яркость окна · ${(attributes.screenBrightness * 100).toInt()}%", (attributes.screenBrightness * 100).toInt())
                 } else {
-                    player.volume = (player.volume + distanceY / height * 2).coerceIn(0f, 1f)
-                    showLevel("Громкость видео · ${(player.volume * 100).toInt()}%", (player.volume * 100).toInt())
+                    adjustGestureVolume(distanceY, height)
                 }
                 return true
             }
         })
         playerView = object : PlayerView(this) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (controlsLocked) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP) showControls()
+                    return true
+                }
                 if (event.pointerCount > 1 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
                     pinchActive = true
                     finishSeekPreview(commit = false)
@@ -286,6 +324,7 @@ class VideoPlayerActivity : ComponentActivity() {
             setShowPreviousButton(false)
             setBackgroundColor(Color.BLACK)
             resizeMode = preferences.getInt("resize_mode", AspectRatioFrameLayout.RESIZE_MODE_FIT)
+            subtitleView?.setFractionalTextSize(subtitleTextSize)
         }
         val chrome = VideoChrome(this)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK) }
@@ -305,6 +344,7 @@ class VideoPlayerActivity : ComponentActivity() {
                 contentDescription = when (label) {
                     "⋮" -> "Настройки видео"
                     "▣" -> "Маленькое окно"
+                    "🔒" -> "Заблокировать управление"
                     "←" -> "Назад"
                     "‹" -> "Предыдущее видео"
                     "›" -> "Следующее видео"
@@ -321,10 +361,11 @@ class VideoPlayerActivity : ComponentActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         toolbar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        button("🔒") { lockControls() }
         button("⋮") {
             popup(listOf(
                 if (marks.isFavorite(videoUri.toString())) "Убрать из избранного" else "В избранное",
-                "Закладка здесь", "Скорость", "Громкость приложения", "Размер видео", "Субтитры", "Ориентация")) { choice ->
+                "Закладка здесь", "Скорость", "Громкость", "Размер видео", "Субтитры", "Ориентация")) { choice ->
                 when (choice) {
                     0 -> {
                         val added = marks.toggleFavorite(videoUri.toString())
@@ -332,21 +373,12 @@ class VideoPlayerActivity : ComponentActivity() {
                     }
                     1 -> addBookmarkDialog()
                     2 -> android.app.AlertDialog.Builder(this).setTitle("Скорость")
-                        .setItems(arrayOf("0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×")) { _, index ->
-                            selectedSpeed = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)[index]
+                        .setItems(arrayOf("0.25×", "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×", "2.5×", "3×")) { _, index ->
+                            selectedSpeed = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f)[index]
+                            preferences.edit().putFloat("video_speed", selectedSpeed).apply()
                             if (!holdSpeed) player.setPlaybackSpeed(selectedSpeed)
                         }.show()
-                    3 -> {
-                        val slider = SeekBar(this).apply { max = 100; progress = (player.volume * 100).toInt() }
-                        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { player.volume = progress / 100f }
-                            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
-                        })
-                        android.app.AlertDialog.Builder(this).setTitle("Громкость приложения")
-                            .setMessage("Кнопки телефона управляют системной громкостью. Здесь и жестом справа меняется только звук видео.")
-                            .setView(slider).setPositiveButton("Готово", null).show()
-                    }
+                    3 -> showVolumeMenu()
                     4 -> android.app.AlertDialog.Builder(this).setTitle("Размер видео")
                         .setItems(arrayOf("Вписать", "Растянуть", "Заполнить с обрезкой")) { _, index ->
                             playerView.resizeMode = intArrayOf(
@@ -357,7 +389,7 @@ class VideoPlayerActivity : ComponentActivity() {
                             preferences.edit().putInt("resize_mode", playerView.resizeMode).apply()
                             zoom = 1f; panX = 0f; panY = 0f; applyZoom()
                         }.show()
-                    5 -> subtitlePicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*"))
+                    5 -> showSubtitleMenu()
                     6 -> android.app.AlertDialog.Builder(this).setTitle("Ориентация")
                         .setItems(arrayOf("Автоповорот", "Портрет", "Альбомная")) { _, index ->
                             requestedOrientation = intArrayOf(
@@ -389,6 +421,21 @@ class VideoPlayerActivity : ComponentActivity() {
             addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(gestureOverlay, FrameLayout.LayoutParams(260.dp, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
+        unlockButton = TextView(this).apply {
+            text = "🔓"
+            textSize = 30f
+            gravity = Gravity.CENTER
+            contentDescription = "Разблокировать управление"
+            background = null
+            setOnClickListener {
+                controlsLocked = false
+                lockedBack.isEnabled = false
+                showControls()
+            }
+        }
+        videoContainer.addView(unlockButton, FrameLayout.LayoutParams(56.dp, 56.dp,
+            Gravity.BOTTOM or Gravity.START).apply { setMargins(12.dp, 0, 0, 24.dp) })
+        unlockButton.visibility = View.GONE
         playerView.findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.let { timeBar ->
             bookmarkOverlay = BookmarkMarkerOverlay(this, timeBar, { player.duration },
                 { position -> player.seekTo(position); showControls() }, chrome.accent).also { overlay ->
@@ -436,17 +483,18 @@ class VideoPlayerActivity : ComponentActivity() {
         } else prepare(0)
     }
 
-    private fun prepare(position: Long) {
+    private fun prepare(position: Long, autoPlay: Boolean = true) {
         history.record(videoUri.toString(), titleView.text.toString(), position)
         val builder = MediaItem.Builder().setUri(videoUri)
         subtitleUri?.let { uri ->
-            val mime = if (uri.toString().substringBefore('?').endsWith(".vtt", true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+            val mime = subtitleMime(uri)
             builder.setSubtitleConfigurations(listOf(MediaItem.SubtitleConfiguration.Builder(uri).setMimeType(mime).setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()))
         }
         player.setMediaItem(builder.build())
+        player.setPlaybackSpeed(selectedSpeed)
+        player.playWhenReady = autoPlay
         player.prepare()
         player.seekTo(position)
-        player.play()
     }
 
     private fun switchVideo(index: Int) {
@@ -456,7 +504,9 @@ class VideoPlayerActivity : ComponentActivity() {
         videoUri = Uri.parse(playlistItems[index])
         refreshBookmarkMarkers()
         titleView.text = videoTitle(videoUri)
-        subtitleUri = null
+        subtitleUri = preferences.getString(subtitleKey(), null)?.let(Uri::parse)
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
         zoom = 1f; panX = 0f; panY = 0f; applyZoom()
         prepare(preferences.getLong(videoUri.toString(), 0L))
         updateNavigationButtons()
@@ -467,16 +517,28 @@ class VideoPlayerActivity : ComponentActivity() {
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull() ?: uri.lastPathSegment ?: "Видео"
 
+    private fun subtitleKey(): String = "subtitle:${videoUri}"
+
+    private fun subtitleMime(uri: Uri): String {
+        val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+        return VideoGestureOptions.subtitleMime(name, mime)
+    }
+
     private fun updateNavigationButtons() {
-        previousButton.visibility = if (controlsVisible && !inPip && playlistIndex > 0) View.VISIBLE else View.GONE
-        nextButton.visibility = if (controlsVisible && !inPip && playlistIndex in 0 until playlistItems.lastIndex) View.VISIBLE else View.GONE
+        previousButton.visibility = if (controlsVisible && !inPip && !controlsLocked && playlistIndex > 0) View.VISIBLE else View.GONE
+        nextButton.visibility = if (controlsVisible && !inPip && !controlsLocked && playlistIndex in 0 until playlistItems.lastIndex) View.VISIBLE else View.GONE
         updatePipParams()
     }
 
     private fun updateControls() {
         if (!::toolbar.isInitialized || !::previousButton.isInitialized) return
-        toolbar.visibility = if (controlsVisible && !inPip) View.VISIBLE else View.GONE
-        bookmarkOverlay?.visibility = if (controlsVisible && !inPip) View.VISIBLE else View.GONE
+        toolbar.visibility = if (controlsVisible && !inPip && !controlsLocked) View.VISIBLE else View.GONE
+        bookmarkOverlay?.visibility = if (controlsVisible && !inPip && !controlsLocked) View.VISIBLE else View.GONE
+        unlockButton.visibility = if (controlsVisible && !inPip && controlsLocked) View.VISIBLE else View.GONE
         bookmarkOverlay?.invalidate()
         updateNavigationButtons()
     }
@@ -489,9 +551,18 @@ class VideoPlayerActivity : ComponentActivity() {
     private fun showControls() {
         if (inPip) return
         controlsVisible = true
-        playerView.showController()
+        if (controlsLocked) playerView.hideController() else playerView.showController()
         updateControls()
         scheduleControlsHide()
+    }
+
+    private fun lockControls() {
+        finishSeekPreview(commit = false)
+        controlsLocked = true
+        lockedBack.isEnabled = true
+        gestureOverlay.visibility = View.GONE
+        playerView.hideController()
+        showControls()
     }
 
     private fun scheduleControlsHide() {
@@ -511,6 +582,91 @@ class VideoPlayerActivity : ComponentActivity() {
                 Toast.makeText(this, "Закладка сохранена", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun adjustGestureVolume(distanceY: Float, height: Float) {
+        if (volumeMode == 0) {
+            player.volume = (player.volume + distanceY / height * 2).coerceIn(0f, 1f)
+            val level = (player.volume * 100).toInt()
+            showLevel("Громкость видео · $level%", level)
+            return
+        }
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        systemVolumeAccumulator = VideoGestureOptions.accumulatedVolume(systemVolumeAccumulator, distanceY, height, max)
+        val next = systemVolumeAccumulator.roundToInt().coerceIn(0, max)
+        if (next != current && runCatching {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+            }.isFailure) {
+            volumeMode = 0
+            preferences.edit().putInt("volume_mode", 0).apply()
+            Toast.makeText(this, "Системная громкость недоступна; используется громкость видео", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val level = (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max)
+        showLevel("Системная громкость · $level%", level)
+    }
+
+    private fun showVolumeMenu() {
+        android.app.AlertDialog.Builder(this).setTitle("Управление громкостью")
+            .setSingleChoiceItems(arrayOf("Громкость видео", "Системная громкость"), volumeMode) { dialog, index ->
+                volumeMode = index
+                preferences.edit().putInt("volume_mode", index).apply()
+                dialog.dismiss()
+            }
+            .setNeutralButton("Уровень видео") { _, _ ->
+                val slider = SeekBar(this).apply { max = 100; progress = (player.volume * 100).toInt() }
+                slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (fromUser) player.volume = progress / 100f
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                })
+                android.app.AlertDialog.Builder(this).setTitle("Громкость видео")
+                    .setView(slider).setPositiveButton("Готово", null).show()
+            }.show()
+    }
+
+    private fun showSubtitleMenu() {
+        val tracks = player.currentTracks.groups.flatMap { group ->
+            if (group.type != C.TRACK_TYPE_TEXT) emptyList() else (0 until group.length)
+                .filter { group.isTrackSupported(it) }.map { index -> group to index }
+        }
+        val choices = mutableListOf("Автоматический выбор", "Выключить", "Открыть файл субтитров…", "Размер текста…")
+        tracks.forEachIndexed { index, (group, track) ->
+            val format = group.getTrackFormat(track)
+            val name = format.label?.takeIf(String::isNotBlank)
+                ?: format.language?.takeUnless { it == "und" || it.isBlank() }
+                ?: "Дорожка ${index + 1}"
+            choices += (if (group.isTrackSelected(track)) "✓ " else "") + name
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Субтитры")
+            .setItems(choices.toTypedArray()) { _, selection ->
+                when (selection) {
+                    0 -> player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+                    1 -> player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                    2 -> subtitlePicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*"))
+                    3 -> android.app.AlertDialog.Builder(this).setTitle("Размер субтитров")
+                        .setSingleChoiceItems(arrayOf("Маленький", "Обычный", "Крупный", "Очень крупный"),
+                            floatArrayOf(0.04f, 0.055f, 0.07f, 0.085f).indexOfFirst {
+                                kotlin.math.abs(subtitleTextSize - it) < 0.001f
+                            }) { dialog, index ->
+                            subtitleTextSize = floatArrayOf(0.04f, 0.055f, 0.07f, 0.085f)[index]
+                            playerView.subtitleView?.setFractionalTextSize(subtitleTextSize)
+                            preferences.edit().putFloat("subtitle_size", subtitleTextSize).apply()
+                            dialog.dismiss()
+                        }.show()
+                    else -> {
+                        val (group, index) = tracks[selection - 4]
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)).build()
+                    }
+                }
+            }.show()
     }
 
     private fun pipAction(action: String, label: String, icon: Int, requestCode: Int): RemoteAction {
