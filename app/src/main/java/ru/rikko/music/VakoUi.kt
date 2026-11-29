@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Shape
@@ -118,12 +119,14 @@ fun Modifier.vakoPanel(active: Boolean = false, shape: Shape = VakoUi.panel): Mo
 
 @Composable
 fun VakoChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(Modifier.vakoGloss(selected).clickable(onClick = onClick)
-        .semantics { this.selected = selected }.heightIn(min = 48.dp)
-        .padding(horizontal = 14.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+    Box(Modifier.height(48.dp).clickable(onClick = onClick)
+        .semantics { this.selected = selected }, contentAlignment = Alignment.Center) {
+        Box(Modifier.height(34.dp).vakoGloss(selected)
+            .padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+        }
     }
 }
 
@@ -163,9 +166,9 @@ fun VakoSectionHeader(title: String, subtitle: String? = null, actions: @Composa
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                maxLines = 1)
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         actions()
     }

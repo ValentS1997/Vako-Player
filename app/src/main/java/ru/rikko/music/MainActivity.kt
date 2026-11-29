@@ -254,6 +254,7 @@ class MainActivity : ComponentActivity() {
     private var newPlaylistName by mutableStateOf("")
     private var localRenameInput by mutableStateOf("")
     private var localFilter by mutableStateOf("")
+    private var localSearchExpanded by mutableStateOf(false)
     private var sortMode by mutableStateOf(0)
     private var sortDescending by mutableStateOf(false)
     private var libraryRevision by mutableStateOf(0)
@@ -1611,19 +1612,13 @@ class MainActivity : ComponentActivity() {
         ) { padding ->
             if (showNowPlaying) NowPlayingScreen(Modifier.fillMaxSize().padding(padding))
             else Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 14.dp)) {
-                Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("VAKO PLAYER", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.weight(1f))
-                    if (!narrowTextLayout) Text(
-                        when { showQueue -> "ОЧЕРЕДЬ"; showSound -> "ЗВУК"; else -> when (activeTab) {
-                            0 -> "МЕДИАТЕКА"; 1 -> "ЯНДЕКС"; 2 -> "ВИДЕО"; else -> "НАСТРОЙКИ"
-                        } },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                if (!showQueue && !showSound && activeTab == 1) {
+                    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Яндекс",
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary)
+                    }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                Spacer(Modifier.height(10.dp))
                 when {
                     showQueue -> QueueScreen()
                     showSound -> SoundScreen()
@@ -2200,29 +2195,43 @@ class MainActivity : ComponentActivity() {
     private fun LibraryScreen() {
         var sortMenuOpen by remember { mutableStateOf(false) }
         var viewMenuOpen by remember { mutableStateOf(false) }
+        var actionsOpen by remember { mutableStateOf(false) }
         VakoSectionHeader("Медиатека", if (scanning) "Сканирование…" else "${localSongs.size} файлов") {
-            ActionIcon("☷", "Очередь воспроизведения", { showQueue = true; showSound = false })
             if (libraryView == 0) {
-                ActionIcon("▦", "Вид локальной музыки", { viewMenuOpen = true })
+                ActionIcon("⌕", if (localFilter.isBlank()) "Поиск в медиатеке" else "Поиск: $localFilter",
+                    { localSearchExpanded = !localSearchExpanded }, selected = localSearchExpanded || localFilter.isNotBlank())
+            }
+            ActionIcon("＋", "Добавить аудиофайл", { picker.launch(arrayOf("audio/*")) })
+            Box {
+                ActionIcon("⋮", "Действия с медиатекой", { actionsOpen = true })
+                DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                    DropdownMenuItem(text = { Text("Очередь воспроизведения") }, onClick = {
+                        actionsOpen = false; showQueue = true; showSound = false
+                    })
+                    DropdownMenuItem(text = { Text("Обновить медиатеку") }, enabled = !scanning, onClick = {
+                        actionsOpen = false; refreshLibrary()
+                    })
+                    if (libraryView == 0) DropdownMenuItem(text = { Text("Вид локальной музыки") }, onClick = {
+                        actionsOpen = false; viewMenuOpen = true
+                    })
+                    if (libraryView == 0 || libraryView == 2) DropdownMenuItem(text = { Text("Сортировка медиатеки") }, onClick = {
+                        actionsOpen = false; sortMenuOpen = true
+                    })
+                }
                 DropdownMenu(expanded = viewMenuOpen, onDismissRequest = { viewMenuOpen = false }) {
                     listOf("Список", "Крупная сетка", "Компактная сетка").forEachIndexed { index, label ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                        DropdownMenuItem(text = { Text(if (audioViewMode == index) "✓ $label" else label) }, onClick = {
                             audioViewMode = index
                             getSharedPreferences("rikko_local", MODE_PRIVATE).edit().putInt("audio_view_mode", index).apply()
                             viewMenuOpen = false
                         })
                     }
                 }
-            }
-            if (libraryView == 0 || libraryView == 2) {
-                ActionIcon("⇅", "Сортировка медиатеки", { sortMenuOpen = true })
                 DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
                     listOf("Название", "Исполнитель", "Дата добавления").forEachIndexed { index, label ->
                         DropdownMenuItem(text = { Text(if (sortMode == index) "✓ $label" else label) }, onClick = {
                             sortMode = index
-                            if (index == 2) {
-                                sortDescending = true
-                            }
+                            if (index == 2) sortDescending = true
                             getSharedPreferences("rikko_local", MODE_PRIVATE).edit()
                                 .putInt("sort_mode", sortMode).putBoolean("sort_descending", sortDescending).apply()
                             sortMenuOpen = false
@@ -2237,18 +2246,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (libraryStore.hasAudioPermission()) {
-                ActionIcon(if (scanning) "…" else "⟳", "Обновить медиатеку", ::refreshLibrary, enabled = !scanning)
-            } else FilledTonalButton(onClick = { audioPermission.launch(libraryStore.audioPermission()) }) { Text("Разрешить доступ") }
-            ActionIcon("＋", "Добавить аудиофайл", { picker.launch(arrayOf("audio/*")) })
-        }
         if (!libraryStore.hasAudioPermission()) {
             Text(
                 "Разрешите доступ к аудио, чтобы показать музыку с телефона и карты памяти.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            FilledTonalButton(onClick = { audioPermission.launch(libraryStore.audioPermission()) }) { Text("Разрешить доступ") }
         }
         Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2330,11 +2334,11 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun AllSongsView() {
-        val searchLabel = if (LocalConfiguration.current.screenWidthDp < 360 &&
-            LocalDensity.current.fontScale >= 1.25f) "Поиск" else "Поиск в медиатеке"
-        VakoSearchField(localFilter, onValueChange = { localFilter = it; selectedLocalUris = emptySet() },
-            label = searchLabel, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
+        if (localSearchExpanded) {
+            VakoSearchField(localFilter, onValueChange = { localFilter = it; selectedLocalUris = emptySet() },
+                label = "Поиск в медиатеке", modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+        }
         val filtered = remember(localSongs, localFilter, sortMode, sortDescending) {
             sortedSongs(localSongs.filter {
                 localFilter.isBlank() || it.title.contains(localFilter, ignoreCase = true) ||
@@ -2451,20 +2455,43 @@ class MainActivity : ComponentActivity() {
         val node = root.find(selectedFolder) ?: root
         val atRoot = node.key.isEmpty()
         var currentFolderMenu by remember(node.key) { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (!atRoot) TextButton(onClick = {
+        var showFolderPath by remember(node.key) { mutableStateOf(false) }
+        val branchSongs = remember(node, sortMode, sortDescending) {
+            if (atRoot) emptyList() else sortedSongs(node.allSongs())
+        }
+        if (!atRoot) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = {
                 selectedFolder = node.key.substringBeforeLast('/', "")
                 selectedLocalUris = emptySet()
             }) { Text("←") }
             Text(
-                if (atRoot) "Накопители" else if ('/' !in node.key) volumeLabel(node.label) else node.label,
+                if ('/' !in node.key) volumeLabel(node.label) else node.label,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.SemiBold
             )
-            if (!atRoot) TextButton(onClick = { selectedFolder = ""; selectedLocalUris = emptySet() }) { Text("К началу") }
-            if (!atRoot) {
+            Box {
                 ActionIcon("⋮", "Действия с текущей папкой", { currentFolderMenu = true })
                 DropdownMenu(expanded = currentFolderMenu, onDismissRequest = { currentFolderMenu = false }) {
+                    DropdownMenuItem(text = { Text("К началу") }, onClick = {
+                        currentFolderMenu = false; selectedFolder = ""; selectedLocalUris = emptySet()
+                    })
+                    DropdownMenuItem(text = { Text(if (showFolderPath) "Скрыть полный путь" else "Показать полный путь") }, onClick = {
+                        currentFolderMenu = false; showFolderPath = !showFolderPath
+                    })
+                    DropdownMenuItem(text = { Text(if (includeSubfolders) "Только эта папка" else "Показать треки из подпапок") }, onClick = {
+                        currentFolderMenu = false; includeSubfolders = !includeSubfolders; selectedLocalUris = emptySet()
+                    })
+                    DropdownMenuItem(text = { Text("Играть папку") }, enabled = branchSongs.isNotEmpty(), onClick = {
+                        currentFolderMenu = false; branchSongs.firstOrNull()?.let { playLocal(it, branchSongs) }
+                    })
+                    DropdownMenuItem(text = { Text("Добавить папку в очередь") }, enabled = branchSongs.isNotEmpty(), onClick = {
+                        currentFolderMenu = false; appendToQueue(branchSongs.map(QueueItem::Local), false)
+                    })
+                    DropdownMenuItem(text = { Text("Перемешать папку") }, enabled = branchSongs.isNotEmpty(), onClick = {
+                        currentFolderMenu = false
+                        val shuffled = branchSongs.shuffled()
+                        shuffled.firstOrNull()?.let { playLocal(it, shuffled) }
+                    })
                     DropdownMenuItem(text = { Text("Создать плейлист из папки") }, onClick = {
                         currentFolderMenu = false
                         openFolderPlaylistPicker(node)
@@ -2480,25 +2507,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (!atRoot) {
+        if (!atRoot && showFolderPath) {
             val volume = node.key.substringBefore('/')
             val subpath = node.key.substringAfter('/', "")
             Text(if (subpath.isBlank()) volumeLabel(volume) else "${volumeLabel(volume)}/$subpath",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            TextButton(onClick = { includeSubfolders = !includeSubfolders; selectedLocalUris = emptySet() }) {
-                Text(if (includeSubfolders) "Только эта папка" else "Показать треки из подпапок")
-            }
-            val branchSongs = remember(node, sortMode, sortDescending) { sortedSongs(node.allSongs()) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon("▶", "Играть папку", { branchSongs.firstOrNull()?.let { playLocal(it, branchSongs) } }, enabled = branchSongs.isNotEmpty())
-                ActionIcon("☷", "Добавить папку в очередь", { appendToQueue(branchSongs.map(QueueItem::Local), false) }, enabled = branchSongs.isNotEmpty())
-                ActionIcon("⤨", "Перемешать папку", {
-                    val shuffled = branchSongs.shuffled()
-                    shuffled.firstOrNull()?.let { playLocal(it, shuffled) }
-                }, enabled = branchSongs.isNotEmpty())
-            }
         }
 
         val childFolders = node.children.values.sortedWith(

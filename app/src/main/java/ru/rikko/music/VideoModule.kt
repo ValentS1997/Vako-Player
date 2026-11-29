@@ -94,6 +94,7 @@ object VideoModule {
         var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
         var sort by remember { mutableStateOf(1) }
         var sortMenu by remember { mutableStateOf(false) }
+        var actionsMenu by remember { mutableStateOf(false) }
         var viewMode by remember { mutableStateOf(navPrefs.getInt("view_mode", 1).coerceIn(0, 2)) }
         var viewMenu by remember { mutableStateOf(false) }
         var refresh by remember { mutableStateOf(0) }
@@ -325,27 +326,42 @@ object VideoModule {
             VakoSectionHeader("Видео", if (allowed) "${videos.size} файлов" else null) {
                 VideoAction("＋", "Открыть видеофайл", { fileLauncher.launch(arrayOf("video/*")) })
                 if (allowed) VideoAction("⟳", "Обновить видео", { refresh++ })
+                if (allowed) Box {
+                    VideoAction("⋮", "Действия с видео", { actionsMenu = true })
+                    DropdownMenu(expanded = actionsMenu, onDismissRequest = { actionsMenu = false }) {
+                        if (tab != 5) DropdownMenuItem(text = { Text("Вид видео") }, onClick = {
+                            actionsMenu = false; viewMenu = true
+                        })
+                        if (tab == 2) DropdownMenuItem(text = { Text("Создать видеоплейлист") }, onClick = {
+                            actionsMenu = false; newPlaylistItems = emptyList(); inputKind = "create_playlist"; inputText = ""
+                        })
+                        else if (tab == 3) DropdownMenuItem(text = { Text("Очистить историю") }, onClick = {
+                            actionsMenu = false; inputKind = "clear_history"
+                        })
+                        else DropdownMenuItem(text = { Text("Сортировка видео") }, onClick = {
+                            actionsMenu = false; sortMenu = true
+                        })
+                    }
+                    DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
+                        listOf("Список", "Крупная сетка", "Компактная сетка").forEachIndexed { index, label ->
+                            DropdownMenuItem(text = { Text(if (viewMode == index) "✓ $label" else label) }, onClick = {
+                                viewMode = index; navPrefs.edit().putInt("view_mode", index).apply(); viewMenu = false
+                            })
+                        }
+                    }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        listOf("Имя", "Сначала новые", "Длительность", "Размер").forEachIndexed { index, label ->
+                            DropdownMenuItem(text = { Text(if (sort == index) "✓ $label" else label) }, onClick = {
+                                sort = index; sortMenu = false
+                            })
+                        }
+                    }
+                }
             }
             if (!allowed) {
                 Spacer(Modifier.height(8.dp))
                 Text("Разрешите доступ к видео телефона и карты памяти.")
                 Button(onClick = { permissionLauncher.launch(permission) }) { Text("Разрешить доступ к видео") }
-            }
-            if (allowed && history.isNotEmpty()) {
-                val last = history.first()
-                Surface(onClick = { openRecent(last) }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                    .vakoPanel(active = true, shape = VakoUi.row),
-                    shape = VakoUi.row, color = androidx.compose.ui.graphics.Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.onSurface) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("▶ Продолжить просмотр", color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold)
-                        Text(last.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (last.positionMs > 0) Text(VideoStore.formatDuration(last.positionMs),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
             }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
             failedWrite?.let { (edits, label) ->
@@ -362,31 +378,9 @@ object VideoModule {
                 TextButton(onClick = openSettings) { Text("Настроить разделы") }
                 return@Column
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("Папки", "Все", "Плейлисты", "Недавние", "Избранное", "Закладки").forEachIndexed { index, label ->
-                        VakoChip(label, tab == index) { tab = index; selectedUris = emptySet() }
-                    }
-                }
-                if (tab != 5) {
-                    VideoAction("▦", "Вид видео", { viewMenu = true })
-                    DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
-                        listOf("Список", "Крупная сетка", "Компактная сетка").forEachIndexed { index, label ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = {
-                                viewMode = index; navPrefs.edit().putInt("view_mode", index).apply(); viewMenu = false
-                            })
-                        }
-                    }
-                }
-                if (tab == 2) TextButton(onClick = { newPlaylistItems = emptyList(); inputKind = "create_playlist"; inputText = "" }) { Text("+") }
-                else if (tab == 3) TextButton(onClick = { inputKind = "clear_history" }) { Text("Очистить") }
-                else {
-                    VideoAction("⇅", "Сортировка видео", { sortMenu = true })
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        listOf("Имя", "Сначала новые", "Длительность", "Размер").forEachIndexed { index, label ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = { sort = index; sortMenu = false })
-                        }
-                    }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Папки", "Все", "Плейлисты", "Недавние", "Избранное", "Закладки").forEachIndexed { index, label ->
+                    VakoChip(label, tab == index) { tab = index; selectedUris = emptySet() }
                 }
             }
             if (selectedUris.isNotEmpty()) {
@@ -399,23 +393,29 @@ object VideoModule {
                     TextButton(onClick = { delete(selectedVideos) }) { Text("Удалить") }
                 }
             }
-            if (tab == 0 || (tab == 2 && selectedPlaylist != null)) {
-                Row {
-                    if (selectedVolume != null || selectedPlaylist != null) TextButton(onClick = {
+            var showVideoPath by remember(folder, selectedVolume) { mutableStateOf(false) }
+            if ((tab == 0 && selectedVolume != null) || (tab == 2 && selectedPlaylist != null)) {
+                Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
                         if (tab == 2) selectedPlaylist = null
                         else if (folder.isNotEmpty()) folder = folder.trimEnd('/').substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
                         else selectedVolume = null
                     }) { Text("←") }
                     Text(
-                        if (tab == 2) selectedPlaylist ?: "Плейлисты" else if (selectedVolume == null) "Накопители"
+                        if (tab == 2) selectedPlaylist.orEmpty()
                         else if (folder.isEmpty()) volumeTitle(selectedVolume!!) else folder.trimEnd('/').substringAfterLast('/'),
-                        modifier = Modifier.padding(top = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold
                     )
                     if (tab == 0 && folder.isNotEmpty()) {
-                        Spacer(Modifier.weight(1f))
                         var menu by remember(folder) { mutableStateOf(false) }
                         VideoAction("⋮", "Действия с текущей папкой", { menu = true })
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("К накопителям") }, onClick = {
+                                menu = false; selectedVolume = null; folder = ""
+                            })
+                            DropdownMenuItem(text = { Text(if (showVideoPath) "Скрыть полный путь" else "Показать полный путь") }, onClick = {
+                                menu = false; showVideoPath = !showVideoPath
+                            })
                             DropdownMenuItem(text = { Text("Плейлист из папки") }, onClick = {
                                 menu = false; inputKind = "folder_playlist"; inputText = folder.trimEnd('/').substringAfterLast('/'); inputFolder = folder.trimEnd('/')
                             })
@@ -434,6 +434,9 @@ object VideoModule {
                         }
                     }
                 }
+                if (tab == 0 && folder.isNotEmpty() && showVideoPath) Text("${volumeTitle(selectedVolume!!)}/${folder.trimEnd('/')}",
+                    modifier = Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall)
             }
             if (videos.isEmpty() && tab != 2) Text("Видео не найдено. Отдельный файл можно открыть через системный выбор.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (tab == 3 && history.isEmpty()) Text("История просмотра пока пуста.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -444,6 +447,18 @@ object VideoModule {
                 if (viewMode == 0) visibleVideos.map(::listOf) else visibleVideos.chunked(videoColumns)
             }
             LazyColumn(Modifier.weight(1f)) {
+                if (history.isNotEmpty()) item(key = "continue") {
+                    val last = history.first()
+                    Surface(onClick = { openRecent(last) }, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                        .vakoPanel(active = true, shape = VakoUi.row),
+                        shape = VakoUi.row, color = androidx.compose.ui.graphics.Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurface) {
+                        Text("▶ Продолжить: ${last.title}${if (last.positionMs > 0) " · ${VideoStore.formatDuration(last.positionMs)}" else ""}",
+                            modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp, vertical = 12.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 if (tab == 5) {
                     items(bookmarks, key = { "${it.uri}:${it.positionMs}" }) { mark ->
                         VideoRow(mark.label.ifBlank { mark.title }, "${mark.title} · ${VideoStore.formatDuration(mark.positionMs)}",
