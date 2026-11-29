@@ -345,6 +345,9 @@ class MainActivity : ComponentActivity() {
             val service = (binder as? PlaybackService.LocalBinder)?.service ?: return
             playbackService = service
             service.listener = playbackListener
+            audioSpeed = service.audioSpeed
+            audioPitch = service.audioPitch
+            audioBalance = service.audioBalance
             sleepDeadline = service.sleepDeadline
             sleepRemainingMs = (sleepDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             pendingExternalAudio?.let { song ->
@@ -369,6 +372,9 @@ class MainActivity : ComponentActivity() {
     private var cover by mutableStateOf<ImageBitmap?>(null)
     private var equalizer: Equalizer? = null
     private var eqEnabled by mutableStateOf(false)
+    private var audioSpeed by mutableStateOf(1f)
+    private var audioPitch by mutableStateOf(1f)
+    private var audioBalance by mutableStateOf(0f)
     private var eqLevels by mutableStateOf<List<Short>>(emptyList())
     private var eqFrequencies by mutableStateOf<List<Int>>(emptyList())
     private var eqRange by mutableStateOf(Pair<Short, Short>(-1500, 1500))
@@ -500,6 +506,9 @@ class MainActivity : ComponentActivity() {
         token = tokenStore.read()
         val audioPrefs = getSharedPreferences("rikko_audio", MODE_PRIVATE)
         eqEnabled = audioPrefs.getBoolean("eq_enabled", false)
+        audioSpeed = audioPrefs.getFloat("speed", 1f).coerceIn(0.5f, 2f)
+        audioPitch = audioPrefs.getFloat("pitch", 1f).coerceIn(0.5f, 2f)
+        audioBalance = audioPrefs.getFloat("balance", 0f).coerceIn(-1f, 1f)
         eqLevels = audioPrefs.getString("eq_levels", "")?.split(',')?.mapNotNull(String::toShortOrNull).orEmpty()
         val libraryPrefs = getSharedPreferences("rikko_local", MODE_PRIVATE)
         audioViewMode = libraryPrefs.getInt("audio_view_mode", 0).coerceIn(0, 2)
@@ -1338,6 +1347,37 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("rikko_audio", MODE_PRIVATE).edit()
             .putString("eq_levels", updated.joinToString(",")).apply()
         try { equalizer?.setBandLevel(index.toShort(), level) } catch (_: Exception) { }
+    }
+
+    private fun commitAudioSpeed(value: Float) {
+        val adjusted = value.coerceIn(0.5f, 2f)
+        val service = playbackService
+        if (service != null && !service.setAudioSpeed(adjusted)) {
+            audioSpeed = service.audioSpeed
+            status = "Изменение скорости недоступно для этого трека"
+            return
+        }
+        if (service == null) getSharedPreferences("rikko_audio", MODE_PRIVATE).edit().putFloat("speed", adjusted).apply()
+        audioSpeed = adjusted
+    }
+
+    private fun commitAudioBalance(value: Float) {
+        val adjusted = value.coerceIn(-1f, 1f)
+        playbackService?.setAudioBalance(adjusted)
+            ?: getSharedPreferences("rikko_audio", MODE_PRIVATE).edit().putFloat("balance", adjusted).apply()
+        audioBalance = adjusted
+    }
+
+    private fun commitAudioPitch(value: Float) {
+        val adjusted = value.coerceIn(0.5f, 2f)
+        val service = playbackService
+        if (service != null && !service.setAudioPitch(adjusted)) {
+            audioPitch = service.audioPitch
+            status = "Изменение высоты тона недоступно для этого трека"
+            return
+        }
+        if (service == null) getSharedPreferences("rikko_audio", MODE_PRIVATE).edit().putFloat("pitch", adjusted).apply()
+        audioPitch = adjusted
     }
 
     private fun startSleepTimer(minutes: Int) {
@@ -2556,13 +2596,21 @@ class MainActivity : ComponentActivity() {
         } }
         val source = remember(entries) { entries.map { it.first } }
         Text("Часто слушаю · ${entries.size}", fontWeight = FontWeight.SemiBold)
-        if (entries.isEmpty()) Text("Прослушивания локальных треков появятся здесь после запуска музыки",
+        if (source.isNotEmpty()) TextButton(onClick = {
+            val names = libraryStore.playlistNames().toSet()
+            val name = PlaylistBackup.importedName("Часто слушаю", names)
+            if (libraryStore.createPlaylistFromSongs(name, source.take(100))) {
+                playlistNames = libraryStore.playlistNames()
+                status = "Создан плейлист: $name"
+            }
+        }) { Text("Сохранить как плейлист") }
+        if (entries.isEmpty()) Text("Статистика локальных треков появится после запуска музыки",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(entries, key = { it.first.uri.toString() }) { (song, stats) ->
                 Column {
                     LocalSongRow(song, source = source)
-                    Text("Прослушиваний: ${stats.plays}", style = MaterialTheme.typography.bodySmall,
+                    Text("Запусков: ${stats.plays} · быстрых пропусков: ${stats.skips}", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -2761,6 +2809,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SettingsScreen() {
         val scroll = rememberScrollState()
+        var confirmClearStats by remember { mutableStateOf(false) }
         LaunchedEffect(settingsPage) { scroll.scrollTo(0) }
         Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
             if (settingsPage == 0) {
@@ -2851,6 +2900,22 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = { exportPlaylists.launch("vako-playlists.json") }) { Text("Экспортировать плейлисты") }
                         TextButton(onClick = { importPlaylists.launch(arrayOf("application/json", "text/plain")) }) { Text("Импортировать плейлисты") }
                         if (playlistBackupStatus.isNotBlank()) Text(playlistBackupStatus, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { confirmClearStats = true }) { Text("Очистить локальную статистику") }
+                        if (confirmClearStats) AlertDialog(
+                            onDismissRequest = { confirmClearStats = false },
+                            title = { Text("Очистить статистику?") },
+                            text = { Text("Счётчики запусков и пропусков будут удалены. Музыка и плейлисты останутся.") },
+                            confirmButton = { TextButton(onClick = {
+                                confirmClearStats = false
+                                backgroundTask {
+                                    runCatching { playbackStatsStore.clear() }.onSuccess {
+                                        postIfActive { mostPlayed = emptyList(); playlistBackupStatus = "Статистика очищена" }
+                                    }.onFailure { postIfActive { playlistBackupStatus = "Не удалось очистить статистику: ${it.message}" } }
+                                }
+                            }) { Text("Очистить") } },
+                            dismissButton = { TextButton(onClick = { confirmClearStats = false }) { Text("Отмена") } }
+                        )
                     }
                     3 -> {
                         Text("Режим повтора", style = MaterialTheme.typography.titleMedium)
@@ -3278,6 +3343,25 @@ class MainActivity : ComponentActivity() {
             TextButton(onClick = { showSound = false }) { Text("←") }
             Text("Настройка звука", fontWeight = FontWeight.SemiBold)
         }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Скорость · ${"%.2f".format(audioSpeed)}×", modifier = Modifier.weight(1f))
+            TextButton(onClick = { commitAudioSpeed(1f) }) { Text("Сбросить") }
+        }
+        Slider(value = audioSpeed, onValueChange = { audioSpeed = it },
+            onValueChangeFinished = { commitAudioSpeed(audioSpeed) }, valueRange = 0.5f..2f)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Высота тона · ${"%.2f".format(audioPitch)}×", modifier = Modifier.weight(1f))
+            TextButton(onClick = { commitAudioPitch(1f) }) { Text("Сбросить") }
+        }
+        Slider(value = audioPitch, onValueChange = { audioPitch = it },
+            onValueChangeFinished = { commitAudioPitch(audioPitch) }, valueRange = 0.5f..2f)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Баланс · ${when { audioBalance < -0.02f -> "лево ${(audioBalance * -100).roundToInt()}%"; audioBalance > 0.02f -> "право ${(audioBalance * 100).roundToInt()}%"; else -> "центр" }}",
+                modifier = Modifier.weight(1f))
+            TextButton(onClick = { commitAudioBalance(0f) }) { Text("Сбросить") }
+        }
+        Slider(value = audioBalance, onValueChange = { audioBalance = it },
+            onValueChangeFinished = { commitAudioBalance(audioBalance) }, valueRange = -1f..1f)
         Row(verticalAlignment = Alignment.CenterVertically) {
             FilledTonalButton(onClick = {
                 eqEnabled = !eqEnabled

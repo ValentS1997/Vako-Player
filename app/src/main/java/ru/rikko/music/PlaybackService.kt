@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Intent
 import android.media.MediaMetadata
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -56,6 +57,14 @@ class PlaybackService : Service() {
     private var hasAudioFocus = false
     private var resumeOnFocusGain = false
     private var playWhenPrepared = true
+    private val audioPrefs by lazy { getSharedPreferences("rikko_audio", MODE_PRIVATE) }
+    var audioSpeed = 1f
+        private set
+    var audioPitch = 1f
+        private set
+    var audioBalance = 0f
+        private set
+    private var ducked = false
     private val timerHandler = Handler(Looper.getMainLooper())
     var sleepDeadline: Long = 0L
         private set
@@ -70,7 +79,8 @@ class PlaybackService : Service() {
                 when (change) {
                     AudioManager.AUDIOFOCUS_GAIN -> {
                         if (hasAudioFocus) {
-                            player?.setVolume(1f, 1f)
+                            ducked = false
+                            applyChannelVolume()
                             if (resumeOnFocusGain) {
                                 resumeOnFocusGain = false
                                 resume()
@@ -78,17 +88,21 @@ class PlaybackService : Service() {
                         }
                     }
                     AudioManager.AUDIOFOCUS_LOSS -> {
+                        ducked = false
                         resumeOnFocusGain = false
                         pauseForFocusLoss()
                         abandonAudioFocus()
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        ducked = false
                         resumeOnFocusGain = playWhenPrepared &&
                             (!prepared || player?.isPlaying == true)
                         pauseForFocusLoss()
                     }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
-                        player?.setVolume(0.2f, 0.2f)
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                        ducked = true
+                        applyChannelVolume()
+                    }
                 }
             }
             .build()
@@ -96,6 +110,9 @@ class PlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        audioSpeed = audioPrefs.getFloat("speed", 1f).coerceIn(0.5f, 2f)
+        audioPitch = audioPrefs.getFloat("pitch", 1f).coerceIn(0.5f, 2f)
+        audioBalance = audioPrefs.getFloat("balance", 0f).coerceIn(-1f, 1f)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(channelId, "Воспроизведение", NotificationManager.IMPORTANCE_LOW)
         )
@@ -173,9 +190,53 @@ class PlaybackService : Service() {
         playWhenPrepared = true
         if (!prepared || p.isPlaying) return
         if (!requestAudioFocus()) return
-        p.setVolume(1f, 1f)
+        applyChannelVolume()
         p.start()
+        applySpeed()
         updateSession()
+    }
+
+    fun setAudioSpeed(value: Float): Boolean {
+        val adjusted = value.coerceIn(0.5f, 2f)
+        val previous = audioSpeed
+        audioSpeed = adjusted
+        if (!applySpeed()) {
+            audioSpeed = previous
+            return false
+        }
+        audioPrefs.edit().putFloat("speed", adjusted).apply()
+        updateSession()
+        return true
+    }
+
+    fun setAudioPitch(value: Float): Boolean {
+        val adjusted = value.coerceIn(0.5f, 2f)
+        val previous = audioPitch
+        audioPitch = adjusted
+        if (!applySpeed()) {
+            audioPitch = previous
+            return false
+        }
+        audioPrefs.edit().putFloat("pitch", adjusted).apply()
+        return true
+    }
+
+    fun setAudioBalance(value: Float) {
+        audioBalance = value.coerceIn(-1f, 1f)
+        audioPrefs.edit().putFloat("balance", audioBalance).apply()
+        applyChannelVolume()
+    }
+
+    private fun applySpeed(): Boolean {
+        val active = player?.takeIf { prepared && it.isPlaying } ?: return true
+        return runCatching {
+            active.playbackParams = PlaybackParams().setSpeed(audioSpeed).setPitch(audioPitch)
+        }.isSuccess
+    }
+
+    private fun applyChannelVolume() {
+        val (left, right) = AudioControls.channelVolumes(audioBalance, ducked)
+        player?.setVolume(left, right)
     }
 
     fun pause() {
@@ -266,7 +327,7 @@ class PlaybackService : Service() {
             .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
                 PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
                 PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO)
-            .setState(state, if (prepared) player?.currentPosition?.toLong() ?: 0 else 0, if (isPlaying) 1f else 0f)
+            .setState(state, if (prepared) player?.currentPosition?.toLong() ?: 0 else 0, if (isPlaying) audioSpeed else 0f)
             .build())
         if (title.isNotBlank()) getSystemService(NotificationManager::class.java).notify(notificationId, notification())
     }
