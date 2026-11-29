@@ -34,6 +34,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -72,7 +73,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -219,6 +219,8 @@ class MainActivity : ComponentActivity() {
     private var activeTab by mutableStateOf(0)
     private var moduleOrder by mutableStateOf(listOf(0, 1, 2, 3))
     private var navigationVisible by mutableStateOf(true)
+    private var autoHideNavigation by mutableStateOf(false)
+    private var showSquarePlayer by mutableStateOf(false)
     private var navigationTick by mutableStateOf(0)
     private var draggedModule by mutableStateOf<Int?>(null)
     private var navigationDragOffset = 0f
@@ -470,6 +472,8 @@ class MainActivity : ComponentActivity() {
         visualizerVisible = visualizerPage > 0
         visualizerStyle = (visualizerPage - 1).coerceAtLeast(0)
         miniSpectrumEnabled = appPreferences.enabled("mini_spectrum", true)
+        autoHideNavigation = appPreferences.enabled("auto_hide_navigation", false)
+        navigationVisible = appPreferences.enabled("navigation_visible", true)
         selectedFolder = appPreferences.string("last_music_folder", "")
         moduleOrder = (appPreferences.string("module_order", "0,1,2,3").split(',')
             .mapNotNull(String::toIntOrNull).filter { it in 0..3 } + listOf(0, 1, 2, 3)).distinct()
@@ -1171,7 +1175,11 @@ class MainActivity : ComponentActivity() {
     private fun startPlayer(url: String?, uri: Uri?) {
         val service = playbackService ?: run { status = "Сервис воспроизведения ещё запускается"; return }
         startService(Intent(this, PlaybackService::class.java))
-        service.play(url, uri, currentTitle, currentArtist)
+        val snapshot = queueSnapshot()
+        service.setQueueCapabilities(QueueNavigator.previous(snapshot) != null,
+            QueueNavigator.next(snapshot, false, { 0 }) != null)
+        service.play(url, uri, currentTitle, currentArtist,
+            (queue.getOrNull(queueIndex) as? QueueItem.Remote)?.track?.coverUri)
     }
 
     private fun togglePlayback() {
@@ -1483,8 +1491,8 @@ class MainActivity : ComponentActivity() {
             if (showNowPlaying && visualizerVisible && prepared && visualizer == null) startVisualizer()
         }
         LaunchedEffect(selectedFolder) { appPreferences.setString("last_music_folder", selectedFolder) }
-        LaunchedEffect(navigationVisible, navigationTick, showNowPlaying) {
-            if (navigationVisible && !showNowPlaying) {
+        LaunchedEffect(autoHideNavigation, navigationVisible, navigationTick, showNowPlaying) {
+            if (NavigationBehavior.shouldAutoHide(autoHideNavigation, navigationVisible, showNowPlaying)) {
                 delay(15_000)
                 navigationVisible = false
             }
@@ -1506,6 +1514,8 @@ class MainActivity : ComponentActivity() {
             if (queueRestored) {
                 delay(350)
                 val snapshot = queueSnapshot()
+                playbackService?.setQueueCapabilities(QueueNavigator.previous(snapshot) != null,
+                    QueueNavigator.next(snapshot, false, { 0 }) != null)
                 withContext(Dispatchers.IO) { savedQueueStore.saveCurrent(snapshot) }
             }
         }
@@ -1516,28 +1526,38 @@ class MainActivity : ComponentActivity() {
                 delay(500)
             }
         }
-        val narrowTextLayout = LocalConfiguration.current.screenWidthDp < 360 &&
-            LocalDensity.current.fontScale >= 1.25f
         Scaffold(
             modifier = Modifier.vakoBackdrop(),
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onBackground,
             bottomBar = {
                 if (!showNowPlaying) Column {
-                    if (currentTitle.isNotBlank()) PlayerBar()
-                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
-                    Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface, shape = VakoUi.panel,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp).vakoPanel()) {
+                    if (currentTitle.isNotBlank()) PlayerBar(showNavigationHandle = !navigationVisible)
+                    if (navigationVisible) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
+                    }
+                    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .93f),
+                        contentColor = MaterialTheme.colorScheme.onSurface) {
                         if (navigationVisible) {
                             val labels = mapOf(0 to "Медиатека", 1 to "Яндекс", 2 to "Видео", 3 to "Настройки")
-                            val shortLabels = mapOf(0 to "Медиа", 1 to "Яндекс", 2 to "Видео", 3 to "Настр.")
-                            val iconLabels = mapOf(0 to "♫", 1 to "Я", 2 to "▷", 3 to "⚙")
-                            val useShortLabels = LocalDensity.current.fontScale >= 1.25f ||
-                                LocalConfiguration.current.screenWidthDp < 390
+                            val iconLabels = mapOf(0 to UiGlyphs.MUSIC, 1 to UiGlyphs.YANDEX,
+                                2 to UiGlyphs.VIDEO, 3 to UiGlyphs.SETTINGS)
                             val visible = moduleOrder.filter { it == 0 || it == 3 ||
                                 (it == 1 && yandexEnabled) || (it == 2 && videoEnabled) }
-                            Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            var verticalDrag by remember { mutableStateOf(0f) }
+                            Row(Modifier.fillMaxWidth().height(48.dp).pointerInput(visible) {
+                                detectVerticalDragGestures(
+                                    onVerticalDrag = { change, amount -> verticalDrag += amount; change.consume() },
+                                    onDragEnd = {
+                                        if (NavigationBehavior.visibilityAfterSwipe(true, verticalDrag / density) == false) {
+                                            navigationVisible = false
+                                            appPreferences.setEnabled("navigation_visible", false)
+                                        }
+                                        verticalDrag = 0f
+                                    },
+                                    onDragCancel = { verticalDrag = 0f }
+                                )
+                            }, verticalAlignment = Alignment.CenterVertically) {
                                 visible.forEach { index ->
                                     val openModule = {
                                         activeTab = index
@@ -1548,11 +1568,11 @@ class MainActivity : ComponentActivity() {
                                         Unit
                                     }
                                     Box(modifier = Modifier.weight(1f).fillMaxSize()
-                                        .vakoPanel(active = activeTab == index, shape = VakoUi.row)
+                                        .background(if (activeTab == index) MaterialTheme.colorScheme.primary.copy(alpha = .12f)
+                                            else Color.Transparent, VakoUi.shapes.extraSmall)
                                         .semantics {
                                             contentDescription = labels[index].orEmpty()
                                             selected = activeTab == index
-                                            onClick { openModule(); true }
                                         }
                                         .pointerInput(index, moduleOrder, visible) {
                                             awaitEachGesture {
@@ -1591,19 +1611,25 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }.clickable(onClick = openModule), contentAlignment = Alignment.Center) {
-                                        Text((if (narrowTextLayout) iconLabels else if (useShortLabels) shortLabels else labels)[index].orEmpty(),
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            style = if (narrowTextLayout) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.bodyLarge,
+                                        Text(iconLabels[index].orEmpty(), maxLines = 1,
+                                            fontSize = 24.sp,
                                             color = if (activeTab == index || draggedModule == index) MaterialTheme.colorScheme.primary
                                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontWeight = if (activeTab == index) FontWeight.Bold else FontWeight.Normal)
                                     }
                                 }
+                                NavigationHandle(true) {
+                                    navigationVisible = false
+                                    appPreferences.setEnabled("navigation_visible", false)
+                                }
                             }
-                        } else {
-                            TextButton(onClick = { navigationVisible = true; navigationTick++ },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                                Text("▴  Разделы", maxLines = 1)
+                        } else if (currentTitle.isBlank()) {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                NavigationHandle(false) {
+                                    navigationVisible = true
+                                    appPreferences.setEnabled("navigation_visible", true)
+                                    navigationTick++
+                                }
                             }
                         }
                     }
@@ -1612,12 +1638,15 @@ class MainActivity : ComponentActivity() {
         ) { padding ->
             if (showNowPlaying) NowPlayingScreen(Modifier.fillMaxSize().padding(padding))
             else Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 14.dp)) {
-                if (!showQueue && !showSound && activeTab == 1) {
-                    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Яндекс",
-                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary)
-                    }
+                when {
+                    showQueue -> VakoAppHeader("Очередь · ${queue.size}", onBack = { showQueue = false }) { QueueActionsMenu() }
+                    showSound -> VakoAppHeader("Звук", onBack = { showSound = false })
+                    activeTab == 3 && settingsPage != 0 -> VakoAppHeader(
+                        listOf("", "Разделы", "Медиатека", "Воспроизведение", "Внешний вид", "Яндекс и аккаунт",
+                            "Аккаунт", "Цвета темы", "Видео").getOrElse(settingsPage) { "Настройки" },
+                        onBack = { settingsPage = if (settingsPage == 7) 4 else 0 })
+                    else -> VakoAppHeader(when (activeTab) {
+                        0 -> "Медиатека"; 1 -> "Яндекс"; 2 -> "Видео"; else -> "Настройки" })
                 }
                 when {
                     showQueue -> QueueScreen()
@@ -1639,6 +1668,7 @@ class MainActivity : ComponentActivity() {
         if (pendingMoveSong != null || pendingMoveSongs.isNotEmpty() || pendingMoveFolder != null) MoveMediaDialog()
         if (pendingInfoSong != null) SongInfoDialog()
         if (showSaveQueue) SaveQueueDialog()
+        if (showSquarePlayer) SquarePlayerDialog()
         if (showSavedQueues) SavedQueuesDialog()
         if (showClearQueue) ClearQueueDialog()
         if (pendingDeleteQueueName.isNotBlank()) DeleteSavedQueueDialog()
@@ -1652,6 +1682,44 @@ class MainActivity : ComponentActivity() {
                 },
                 dismissButton = { TextButton(onClick = { pendingDeleteRemotePlaylist = null }) { Text("Отмена") } }
             )
+        }
+    }
+
+    @Composable
+    private fun VakoAppHeader(section: String, onBack: (() -> Unit)? = null,
+                              actions: @Composable () -> Unit = {}) {
+        val narrow = LocalConfiguration.current.screenWidthDp < 360 && LocalDensity.current.fontScale >= 1.25f
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) ActionIcon("←", "Назад из раздела $section", onBack)
+            Text(if (narrow) "VAKO" else "VAKO PLAYER", modifier = Modifier.weight(1f)
+                .semantics { contentDescription = "Vako Player" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary)
+            Text(section, modifier = Modifier.weight(1f).semantics { contentDescription = section },
+                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            actions()
+        }
+    }
+
+    @Composable
+    private fun NavigationHandle(visible: Boolean, onToggle: () -> Unit) {
+        var drag by remember { mutableStateOf(0f) }
+        Box(Modifier.width(48.dp).height(48.dp)
+            .semantics { contentDescription = if (visible) "Скрыть разделы" else "Показать разделы" }
+            .pointerInput(visible) {
+                detectVerticalDragGestures(
+                    onVerticalDrag = { change, amount -> drag += amount; change.consume() },
+                    onDragEnd = {
+                        if (NavigationBehavior.visibilityAfterSwipe(visible, drag / density) != null) onToggle()
+                        drag = 0f
+                    },
+                    onDragCancel = { drag = 0f }
+                )
+            }
+            .clickable(onClick = onToggle), contentAlignment = Alignment.Center) {
+            Text(if (visible) "▾" else "▴", fontSize = 22.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
@@ -2234,7 +2302,7 @@ class MainActivity : ComponentActivity() {
         var sortMenuOpen by remember { mutableStateOf(false) }
         var viewMenuOpen by remember { mutableStateOf(false) }
         var actionsOpen by remember { mutableStateOf(false) }
-        VakoSectionHeader("Медиатека", if (scanning) "Сканирование…" else "${localSongs.size} файлов") {
+        VakoSectionHeader(if (scanning) "Сканирование…" else "${localSongs.size} файлов") {
             if (libraryView == 0) {
                 ActionIcon("⌕", if (localFilter.isBlank()) "Поиск в медиатеке" else "Поиск: $localFilter",
                     { localSearchExpanded = !localSearchExpanded }, selected = localSearchExpanded || localFilter.isNotBlank())
@@ -2389,7 +2457,7 @@ class MainActivity : ComponentActivity() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             if (audioViewMode == 0) {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(VakoUi.rowGap)) {
+                LazyColumn {
                     items(filtered, key = { it.uri.toString() }) { song -> LocalSongRow(song, source = filtered) }
                 }
             } else {
@@ -2448,15 +2516,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (playlistNames.isEmpty()) Text("Плейлистов пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn {
                 items(playlistNames) { name ->
-                    Surface(onClick = { selectedPlaylist = name; localRenameInput = name; selectedLocalUris = emptySet() },
-                        modifier = Modifier.fillMaxWidth().vakoPanel(shape = VakoUi.row), shape = VakoUi.row,
-                        color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
-                        Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                            .clickable { selectedPlaylist = name; localRenameInput = name; selectedLocalUris = emptySet() }
+                            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("›", color = MaterialTheme.colorScheme.primary)
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
                     }
                 }
             }
@@ -2510,7 +2579,7 @@ class MainActivity : ComponentActivity() {
                 libraryStore.playlistUris(selectedPlaylist).mapNotNull(byUri::get)
             }
             if (songs.isEmpty()) Text("Добавьте треки из раздела «Все»", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn {
                 items(songs, key = { it.uri.toString() }) { song -> LocalSongRow(song, selectedPlaylist, songs) }
             }
         }
@@ -2593,17 +2662,17 @@ class MainActivity : ComponentActivity() {
         if (childFolders.isEmpty() && visibleSongs.isEmpty()) {
             Text("Здесь пока нет музыки", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn {
                 items(childFolders, key = { "folder:${it.key}" }) { child ->
                     var folderMenuOpen by remember(child.key) { mutableStateOf(false) }
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp).vakoPanel(shape = VakoUi.row)
-                            .padding(start = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Column {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         Text("▣", color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f).clickable { selectedFolder = child.key; selectedLocalUris = emptySet() }) {
+                        Column(Modifier.weight(1f).heightIn(min = 48.dp)
+                            .clickable { selectedFolder = child.key; selectedLocalUris = emptySet() },
+                            verticalArrangement = Arrangement.Center) {
                             Text(if (atRoot) volumeLabel(child.label) else child.label,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                             Text("${trackCountLabel(child.totalTracks)} · ${LibraryBrowse.duration(child.totalDurationMs)}", style = MaterialTheme.typography.bodySmall,
@@ -2638,8 +2707,11 @@ class MainActivity : ComponentActivity() {
                                 })
                             }
                         }
-                        Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable { selectedFolder = child.key; selectedLocalUris = emptySet() })
+                        Box(Modifier.width(24.dp).height(48.dp), contentAlignment = Alignment.Center) {
+                            Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
                     }
                 }
                 items(visibleSongs, key = { "song:${it.uri}" }) { song ->
@@ -2665,7 +2737,7 @@ class MainActivity : ComponentActivity() {
         val byUri = localSongs.associateBy { it.uri.toString() }
         val recent = recentUris.mapNotNull(byUri::get)
         if (recent.isEmpty()) Text("Слушайте музыку — последние треки появятся здесь", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn {
             items(recent, key = { it.uri.toString() }) { song -> LocalSongRow(song, source = recent) }
         }
     }
@@ -2706,7 +2778,7 @@ class MainActivity : ComponentActivity() {
         }
         Text("Избранное · ${favorites.size}", fontWeight = FontWeight.SemiBold)
         if (favorites.isEmpty()) Text("Добавьте трек в избранное через его меню", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn {
             items(favorites, key = { it.uri.toString() }) { song -> LocalSongRow(song, source = favorites) }
         }
     }
@@ -2740,7 +2812,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn {
                 items(selected.songs, key = { it.uri.toString() }) { song -> LocalSongRow(song, source = selected.songs) }
             }
             return
@@ -2765,7 +2837,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn {
                 items(visible, key = { it.key }) { group ->
                     BrowseGroupRow(group) { selectedBrowseGroup = group.key }
                 }
@@ -2775,7 +2847,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun BrowseGroupRow(group: BrowseGroup, open: () -> Unit) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).vakoPanel(shape = VakoUi.row)
+        Column {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .clickable(onClick = open).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("♫", color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(10.dp))
@@ -2787,6 +2860,8 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text("›", color = MaterialTheme.colorScheme.primary)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
         }
     }
 
@@ -2820,19 +2895,22 @@ class MainActivity : ComponentActivity() {
         val menuOpenState: MutableState<Boolean> = menuState ?: remember(song.uri.toString()) { mutableStateOf(false) }
         var menuOpen by menuOpenState
         val selected = song.uri.toString() in selectedLocalUris
-        Column(Modifier.padding(vertical = if (tile) 0.dp else 2.dp)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = if (tile) 48.dp else if (compactRows) 56.dp else 72.dp)
-                .then(if (tile) Modifier else Modifier.vakoPanel(active = selected, shape = VakoUi.row))
+        val current = (queue.getOrNull(queueIndex) as? QueueItem.Local)?.song?.uri == song.uri
+        Column {
+            Row(Modifier.fillMaxWidth().heightIn(min = if (tile) 48.dp else if (compactRows) 56.dp else 64.dp)
+                .then(if (tile) Modifier else Modifier.background(
+                    if (selected || current) MaterialTheme.colorScheme.primary.copy(alpha = .09f) else Color.Transparent))
                 .combinedClickable(
                 onClick = { if (selectedLocalUris.isNotEmpty()) toggleLocalSelection(song) else tapLocal(song, source) },
                 onLongClick = { toggleLocalSelection(song) }
-            ).padding(start = if (tile) 6.dp else 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            ).padding(start = if (tile) 6.dp else 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (selectedLocalUris.isNotEmpty() && !tile) Checkbox(checked = selected, onCheckedChange = { toggleLocalSelection(song) })
                 else if (!tile) Text(if (song.uri.toString() in favoriteUris) "♥" else "♫", color = MaterialTheme.colorScheme.primary)
                 if (!tile) Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(if (selected && tile) "✓ $displayTitle" else displayTitle,
-                        maxLines = if (tile) 2 else 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                        maxLines = if (tile) 2 else 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
+                        color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                     if (song.artist.isNotBlank()) Text(song.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (song.durationMs > 0 && !tile) Text(LibraryBrowse.duration(song.durationMs),
@@ -2893,6 +2971,7 @@ class MainActivity : ComponentActivity() {
                     })
                 }
             }
+            if (!tile) HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
         }
     }
 
@@ -2915,11 +2994,6 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateUrl)))
                 }) { Text("Открыть релиз на GitHub") }
             } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { settingsPage = if (settingsPage == 7) 4 else 0 }) { Text("←") }
-                    Text(listOf("", "Разделы приложения", "Медиатека", "Воспроизведение", "Внешний вид", "Яндекс Музыка и аккаунт", "Аккаунт", "Цвета темы", "Видео")[settingsPage],
-                        style = MaterialTheme.typography.titleLarge)
-                }
                 when (settingsPage) {
                     8 -> {
                         val videoPrefs = remember { getSharedPreferences("vako_video", MODE_PRIVATE) }
@@ -3042,6 +3116,10 @@ class MainActivity : ComponentActivity() {
                     }
                     4 -> {
                         SettingLink("Цвета темы", "Белая, серая, чёрная и свои цвета", 7)
+                        SettingSwitch("Скрывать разделы через 15 секунд", "Вновь открыть можно ручкой внизу", autoHideNavigation) { enabled ->
+                            autoHideNavigation = enabled; appPreferences.setEnabled("auto_hide_navigation", enabled)
+                            navigationTick++
+                        }
                         Spacer(Modifier.height(12.dp))
                         Text("Начальный экран", style = MaterialTheme.typography.titleMedium)
                         SettingChoice(listOf("Медиатека", "Яндекс"), startTab) {
@@ -3357,32 +3435,14 @@ class MainActivity : ComponentActivity() {
     private fun QueueScreen() {
         val listState = rememberLazyListState()
         var draggingIndex by remember { mutableStateOf(-1) }
-        var queueMenuOpen by remember { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { showQueue = false },
-                modifier = Modifier.semantics { contentDescription = "Вернуться из очереди" }) { Text("←") }
-            Text("Очередь · ${queue.size}", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-            Box {
-                ActionIcon("⋮", "Действия с очередью", { queueMenuOpen = true })
-                DropdownMenu(expanded = queueMenuOpen, onDismissRequest = { queueMenuOpen = false }) {
-                    DropdownMenuItem(text = { Text("Сохранить очередь") }, enabled = queue.isNotEmpty(), onClick = {
-                        queueMenuOpen = false; saveQueueName = ""; saveQueueError = ""; showSaveQueue = true
-                    })
-                    DropdownMenuItem(text = { Text("Загрузить сохранённую очередь") }, onClick = {
-                        queueMenuOpen = false; savedQueueNames = savedQueueStore.names(); showSavedQueues = true
-                    })
-                    DropdownMenuItem(text = { Text("Очистить очередь") }, enabled = queue.isNotEmpty(), onClick = {
-                        queueMenuOpen = false; showClearQueue = true
-                    })
-                }
-            }
-        }
         if (queue.isEmpty()) Text("Очередь пуста", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        LazyColumn(state = listState) {
             itemsIndexed(queue, key = { index, _ -> index }) { index, item ->
                 var itemMenuOpen by remember(index) { mutableStateOf(false) }
+                Column {
                 Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                    .vakoPanel(active = index == queueIndex || index == draggingIndex, shape = VakoUi.row)
+                    .background(if (index == queueIndex || index == draggingIndex)
+                        MaterialTheme.colorScheme.primary.copy(alpha = .10f) else Color.Transparent)
                     .padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(48.dp).height(56.dp).pointerInput(index, queue.size) {
                         var draggedItem: QueueItem? = null
@@ -3409,18 +3469,21 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }, contentAlignment = Alignment.Center) {
-                        Text("≡", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text(UiGlyphs.REORDER, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.semantics { contentDescription = "Удерживайте и перетащите трек ${index + 1}" })
                     }
-                    Text("${index + 1}",
-                        color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f).clickable {
+                    Text("${index + 1}", color = MaterialTheme.colorScheme.primary)
+                    Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                        if (index == queueIndex) Text("▶", fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { contentDescription = "Сейчас играет" })
+                    }
+                    Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable {
                         queueIndex = index
                         resetShuffleOrder()
                         playQueueItem()
-                    }) {
-                        Text((if (index == queueIndex) "▶ " else "") + when (item) { is QueueItem.Local -> item.song.title; is QueueItem.Remote -> item.track.title },
+                    }, verticalArrangement = Arrangement.Center) {
+                        Text(when (item) { is QueueItem.Local -> item.song.title; is QueueItem.Remote -> item.track.title },
                             maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
                             color = if (index == queueIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                         Text(when (item) { is QueueItem.Local -> item.song.artist; is QueueItem.Remote -> item.track.artist },
@@ -3446,18 +3509,35 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
+                }
             }
         }
+    }
+
+    @Composable
+    private fun QueueActionsMenu() {
+        var queueMenuOpen by remember { mutableStateOf(false) }
+            Box {
+                ActionIcon("⋮", "Действия с очередью", { queueMenuOpen = true })
+                DropdownMenu(expanded = queueMenuOpen, onDismissRequest = { queueMenuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Сохранить очередь") }, enabled = queue.isNotEmpty(), onClick = {
+                        queueMenuOpen = false; saveQueueName = ""; saveQueueError = ""; showSaveQueue = true
+                    })
+                    DropdownMenuItem(text = { Text("Загрузить сохранённую очередь") }, onClick = {
+                        queueMenuOpen = false; savedQueueNames = savedQueueStore.names(); showSavedQueues = true
+                    })
+                    DropdownMenuItem(text = { Text("Очистить очередь") }, enabled = queue.isNotEmpty(), onClick = {
+                        queueMenuOpen = false; showClearQueue = true
+                    })
+                }
+            }
     }
 
     @Composable
     private fun SoundScreen() {
         val narrowControls = LocalConfiguration.current.screenWidthDp < 360 &&
             LocalDensity.current.fontScale >= 1.25f
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { showSound = false }) { Text("←") }
-            Text("Настройка звука", fontWeight = FontWeight.SemiBold)
-        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Скорость · ${"%.2f".format(audioSpeed)}×", modifier = Modifier.weight(1f))
             TextButton(onClick = { commitAudioSpeed(1f) }) { Text("Сбросить") }
@@ -3628,52 +3708,85 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun PlayerBar() {
-        var pendingSeek by remember(queueIndex, currentTitle) { mutableStateOf<Float?>(null) }
+    private fun PlayerBar(showNavigationHandle: Boolean = false) {
         val narrowTextLayout = LocalConfiguration.current.screenWidthDp < 360 &&
             LocalDensity.current.fontScale >= 1.25f
-        Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface, shape = VakoUi.panel,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp).vakoPanel(active = true)) {
+        val progressFraction = CompactPlayerState.progress(currentPositionMs, durationMs)
+        Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth().vakoPanel(active = true)) {
             Column {
-            Row(Modifier.fillMaxWidth().height(66.dp).clickable { showNowPlaying = true }.padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                    if (!narrowTextLayout) cover?.let { art ->
-                        Image(art, contentDescription = "Обложка трека", modifier = Modifier.width(42.dp).height(42.dp), contentScale = ContentScale.Crop)
-                        Spacer(Modifier.width(8.dp))
+                Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (showNavigationHandle) NavigationHandle(false) {
+                        navigationVisible = true
+                        appPreferences.setEnabled("navigation_visible", true)
+                        navigationTick++
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                        Text(currentArtist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    if (!narrowTextLayout) {
+                        cover?.let { art ->
+                            Image(art, contentDescription = null,
+                                modifier = Modifier.width(32.dp).height(32.dp), contentScale = ContentScale.Crop)
+                        } ?: Box(Modifier.width(32.dp).height(32.dp),
+                            contentAlignment = Alignment.Center) {
+                            Text("♫", color = MaterialTheme.colorScheme.primary)
+                        }
+                        Spacer(Modifier.width(4.dp))
                     }
-                    if (!narrowTextLayout && miniSpectrumEnabled && playing && visualizer != null && spectrum.isNotEmpty())
-                        MiniSpectrum(Modifier.width(30.dp).height(22.dp))
-                    if (queue.getOrNull(queueIndex) is QueueItem.Remote) CurrentRemoteActions()
+                    Column(Modifier.weight(1f).heightIn(min = 48.dp).combinedClickable(
+                        onClick = { showNowPlaying = true }, onLongClick = { showSquarePlayer = true })
+                        .semantics { contentDescription = "Открыть полный плеер; удержать для квадратного мини-плеера: $currentTitle" },
+                        verticalArrangement = Arrangement.Center) {
+                        Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        if (!narrowTextLayout && currentArtist.isNotBlank()) Text(currentArtist, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (LocalConfiguration.current.screenWidthDp >= 400 && miniSpectrumEnabled && playing &&
+                        visualizer != null && spectrum.isNotEmpty())
+                        MiniSpectrum(Modifier.width(24.dp).height(20.dp))
                     ActionIcon("⏮", "Предыдущий трек", ::previousTrack)
                     ActionIcon(if (playing) "Ⅱ" else "▶", if (playing) "Пауза" else "Играть", ::togglePlayback,
                         enabled = prepared || queue.isNotEmpty(), selected = true)
                     ActionIcon("⏭", "Следующий трек", { nextTrack() })
-            }
-            if (durationMs > 0) Slider(
-                value = pendingSeek ?: (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f),
-                onValueChange = { pendingSeek = it },
-                onValueChangeFinished = {
-                    pendingSeek?.let { fraction ->
-                        val position = (fraction * durationMs).toInt().coerceIn(0, durationMs)
-                        currentPositionMs = position
-                        playbackService?.seekTo(position)
-                    }
-                    pendingSeek = null
-                },
-                enabled = prepared,
-                colors = SliderDefaults.colors(
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-                modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp),
-            )
+                }
+                Box(Modifier.fillMaxWidth().height(3.dp)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .22f))
+                    .semantics { contentDescription = "Прогресс воспроизведения ${(progressFraction * 100).roundToInt()} процентов. Для перемотки откройте полный плеер" }) {
+                    Box(Modifier.fillMaxWidth(progressFraction).height(3.dp)
+                        .background(MaterialTheme.colorScheme.primary))
+                }
             }
         }
+    }
+
+    @Composable
+    private fun SquarePlayerDialog() {
+        AlertDialog(onDismissRequest = { showSquarePlayer = false },
+            title = { Text("Квадратный плеер") },
+            text = {
+                Column(Modifier.fillMaxWidth().aspectRatio(1f).vakoPanel(active = true)
+                    .padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween) {
+                    Box(Modifier.weight(1f).aspectRatio(1f), contentAlignment = Alignment.Center) {
+                        cover?.let { art -> Image(art, contentDescription = "Обложка трека",
+                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                            ?: Text("♫", fontSize = 48.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(currentArtist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        ActionIcon("⏮", "Предыдущий трек", ::previousTrack)
+                        ActionIcon(if (playing) "Ⅱ" else "▶", if (playing) "Пауза" else "Играть", ::togglePlayback,
+                            enabled = prepared || queue.isNotEmpty(), selected = true)
+                        ActionIcon("⏭", "Следующий трек", { nextTrack() })
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { showSquarePlayer = false }) { Text("Закрыть") } })
     }
 
     @Composable
@@ -3764,8 +3877,8 @@ class MainActivity : ComponentActivity() {
                 ActionIcon("⤨", "Перемешать", ::toggleShuffle, selected = shuffle)
                 ActionIcon(if (repeatMode == 2) "↻₁" else "↻", listOf("Повтор выключен", "Повтор всех", "Повтор одного")[repeatMode],
                     ::cycleRepeatMode, selected = repeatMode != 0)
-                ActionIcon("☷", "Очередь", { closeNowPlaying(); showQueue = true; showSound = false })
-                ActionIcon("♫", "Настройки звука", { closeNowPlaying(); showSound = true; showQueue = false })
+                ActionIcon(UiGlyphs.QUEUE, "Очередь", { closeNowPlaying(); showQueue = true; showSound = false })
+                ActionIcon(UiGlyphs.SOUND, "Настройки звука", { closeNowPlaying(); showSound = true; showQueue = false })
                 ActionIcon("◷", if (sleepDeadline > 0L) "Таймер: ${((sleepRemainingMs + 59_999L) / 60_000L)} мин" else "Таймер сна",
                     { timerMenuOpen = true }, selected = sleepDeadline > 0L)
                 DropdownMenu(expanded = timerMenuOpen, onDismissRequest = { timerMenuOpen = false }) {

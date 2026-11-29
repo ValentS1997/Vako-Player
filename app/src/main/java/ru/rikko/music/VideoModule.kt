@@ -323,7 +323,7 @@ object VideoModule {
                 .mapNotNull { it.path.removePrefix(folder).substringBefore('/').takeIf(String::isNotEmpty) }.distinct().sorted().toList()
 
         Column(Modifier.fillMaxSize()) {
-            VakoSectionHeader("Видео", if (allowed) "${videos.size} файлов" else null) {
+            VakoSectionHeader(if (allowed) "${videos.size} файлов" else "Видеотека") {
                 VideoAction("＋", "Открыть видеофайл", { fileLauncher.launch(arrayOf("video/*")) })
                 if (allowed) VideoAction("⟳", "Обновить видео", { refresh++ })
                 if (allowed) Box {

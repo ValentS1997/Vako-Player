@@ -7,7 +7,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadata
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.media.AudioAttributes
@@ -21,6 +24,8 @@ import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 /** Owns audio and its Android media session while the activity is in the background. */
 class PlaybackService : Service() {
@@ -40,6 +45,14 @@ class PlaybackService : Service() {
     var player: MediaPlayer? = null
         private set
     private var currentLocalUri: String? = null
+    private val artworkExecutor = Executors.newSingleThreadExecutor()
+    private val artworkHandler = Handler(Looper.getMainLooper())
+    private var artworkJob: Future<*>? = null
+    private var artworkGeneration = 0
+    private var offlineRequestGeneration = 0
+    private var albumArt: Bitmap? = null
+    private var canSkipPrevious = false
+    private var canSkipNext = false
     private val playbackStats by lazy { PlaybackStatsStore(this) }
     var prepared = false
         private set
@@ -138,13 +151,14 @@ class PlaybackService : Service() {
         return START_STICKY
     }
 
-    fun play(url: String?, uri: Uri?, newTitle: String, newArtist: String) {
+    fun play(url: String?, uri: Uri?, newTitle: String, newArtist: String, coverUri: String? = null) {
         releasePlayer()
         currentLocalUri = uri?.toString()
         playWhenPrepared = true
         title = newTitle
         artist = newArtist
         updateSession()
+        requestArtwork(uri, coverUri)
         try {
             val next = MediaPlayer()
             player = next
@@ -171,6 +185,8 @@ class PlaybackService : Service() {
             startForeground(notificationId, notification())
         } catch (_: Exception) {
             releasePlayer()
+            playWhenPrepared = false
+            updateSession()
             listener?.onError()
         }
     }
@@ -283,6 +299,13 @@ class PlaybackService : Service() {
 
     fun refresh() = updateSession()
 
+    fun setQueueCapabilities(previous: Boolean, next: Boolean) {
+        if (canSkipPrevious == previous && canSkipNext == next) return
+        canSkipPrevious = previous
+        canSkipNext = next
+        updateSession()
+    }
+
     fun recordSkipIfEarly() {
         val uri = currentLocalUri ?: return
         if (prepared && (player?.currentPosition ?: Int.MAX_VALUE) < 30_000) {
@@ -305,6 +328,11 @@ class PlaybackService : Service() {
     }
 
     private fun releasePlayer() {
+        offlineRequestGeneration++
+        artworkGeneration++
+        artworkJob?.cancel(true)
+        artworkJob = null
+        albumArt = null
         abandonAudioFocus()
         player?.release()
         player = null
@@ -312,21 +340,66 @@ class PlaybackService : Service() {
         prepared = false
     }
 
+    private fun requestArtwork(uri: Uri?, coverUri: String?) {
+        val generation = ++artworkGeneration
+        if (uri == null && coverUri.isNullOrBlank()) return
+        artworkJob = artworkExecutor.submit {
+            val bytes = runCatching {
+                if (uri != null) {
+                    val retriever = MediaMetadataRetriever()
+                    try { retriever.setDataSource(this, uri); retriever.embeddedPicture }
+                    finally { retriever.release() }
+                } else coverUri?.let { YandexMusic.coverUrl(it, "300x300") }
+                    ?.let { Http.getBytes(it, maxBytes = 2 * 1024 * 1024) }
+            }.getOrNull()
+            val bitmap = bytes?.let(::decodeArtwork)
+            artworkHandler.post {
+                if (MediaSessionPolicy.acceptArtwork(generation, artworkGeneration, title.isNotBlank())) {
+                    albumArt = bitmap
+                    updateSession()
+                } else bitmap?.recycle()
+            }
+        }
+    }
+
+    private fun decodeArtwork(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
+        return runCatching {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull()
+    }
+
     // Android exempts media-session notifications from POST_NOTIFICATIONS consent.
     @SuppressLint("NotificationPermission")
     private fun updateSession() {
-        session.setMetadata(MediaMetadata.Builder()
+        val metadata = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, if (prepared) player?.duration?.toLong() ?: 0 else 0)
-            .build())
+        albumArt?.let {
+            metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
+            metadata.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, it)
+        }
+        session.setMetadata(metadata.build())
         val isPlaying = prepared && player?.isPlaying == true
         listener?.onPlaybackStateChanged(isPlaying)
-        val state = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        val state = when (MediaSessionPolicy.mode(title.isNotBlank(), prepared, playWhenPrepared, isPlaying)) {
+            MediaSessionPolicy.Mode.STOPPED -> PlaybackState.STATE_STOPPED
+            MediaSessionPolicy.Mode.BUFFERING -> PlaybackState.STATE_BUFFERING
+            MediaSessionPolicy.Mode.PLAYING -> PlaybackState.STATE_PLAYING
+            MediaSessionPolicy.Mode.PAUSED -> PlaybackState.STATE_PAUSED
+        }
+        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
+        if (canSkipNext) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
+        if (MediaSessionPolicy.showPrevious(canSkipPrevious, prepared)) actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        if (prepared) actions = actions or PlaybackState.ACTION_SEEK_TO
         session.setPlaybackState(PlaybackState.Builder()
-            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
-                PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO)
+            .setActions(actions)
             .setState(state, if (prepared) player?.currentPosition?.toLong() ?: 0 else 0, if (isPlaying) audioSpeed else 0f)
             .build())
         if (title.isNotBlank()) getSystemService(NotificationManager::class.java).notify(notificationId, notification())
@@ -341,20 +414,32 @@ class PlaybackService : Service() {
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(this, channelId)
+        val builder = Notification.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(title.ifBlank { "Vako Player" })
             .setContentText(artist)
+            .setLargeIcon(albumArt)
             .setContentIntent(open)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, "Назад", action("previous", 1)).build())
-            .addAction(Notification.Action.Builder(
+        val compact = mutableListOf<Int>()
+        var index = 0
+        if (MediaSessionPolicy.showPrevious(canSkipPrevious, prepared)) {
+            builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous,
+                "Назад", action("previous", 1)).build())
+            compact += index++
+        }
+        builder.addAction(Notification.Action.Builder(
                 if (prepared && player?.isPlaying == true) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
                 if (prepared && player?.isPlaying == true) "Пауза" else "Играть", action("play_pause", 2)).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, "Далее", action("next", 3)).build())
-            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
-            .build()
+        compact += index++
+        if (canSkipNext) {
+            builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_next,
+                "Далее", action("next", 3)).build())
+            compact += index
+        }
+        return builder.setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)
+            .setShowActionsInCompactView(*compact.toIntArray())).build()
     }
 
     private fun advanceOffline(direction: Int, automatic: Boolean = false) {
@@ -376,12 +461,18 @@ class PlaybackService : Service() {
         if (direction > 0 && !automatic) recordSkipIfEarly()
         val entry = updated.entries[updated.index]
         saved.saveCurrent(updated)
+        setQueueCapabilities(QueueNavigator.previous(updated) != null,
+            QueueNavigator.next(updated, false, { 0 }) != null)
         entry.localUri?.let { play(null, Uri.parse(it), titleForUri(Uri.parse(it)), "На устройстве"); return }
         val track = entry.remote ?: return
+        val requestGeneration = ++offlineRequestGeneration
         Thread {
             try {
                 val source = YandexMusic.getAudioSource(track, Quality.MP3_320, TokenStore(this).read())
-                android.os.Handler(mainLooper).post { play(source.url, null, track.title, track.artist) }
+                artworkHandler.post {
+                    if (requestGeneration == offlineRequestGeneration)
+                        play(source.url, null, track.title, track.artist, track.coverUri)
+                }
             } catch (_: Exception) { }
         }.start()
     }
@@ -395,6 +486,7 @@ class PlaybackService : Service() {
     override fun onDestroy() {
         cancelSleepTimer()
         releasePlayer()
+        artworkExecutor.shutdownNow()
         playbackStats.close()
         session.release()
         super.onDestroy()
