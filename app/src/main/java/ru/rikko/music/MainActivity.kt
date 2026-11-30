@@ -96,6 +96,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1273,7 +1274,12 @@ class MainActivity : ComponentActivity() {
         if (playNext) updated.addAll((queueIndex + 1).coerceIn(0, updated.size), items) else updated.addAll(items)
         queue = updated
         resetShuffleOrder()
-        status = if (playNext) "Добавлено следующим" else "Добавлено в очередь"
+        val addedTitle = when (val first = items.first()) {
+            is QueueItem.Local -> first.song.title
+            is QueueItem.Remote -> first.track.title
+        }
+        status = if (playNext) "«$addedTitle» — следующий трек; текущий продолжает играть"
+            else "«$addedTitle» — добавлен в очередь; текущий продолжает играть"
     }
 
     private fun moveQueueItem(from: Int, direction: Int) {
@@ -1546,18 +1552,34 @@ class MainActivity : ComponentActivity() {
             }
         }
         Scaffold(
-            modifier = Modifier.vakoBackdrop(),
+            modifier = Modifier.vakoBackdrop().pointerInput(navigationVisible, showNowPlaying) {
+                if (!navigationVisible && !showNowPlaying) awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val fromBottomEdge = down.position.y >= size.height - 56.dp.toPx()
+                    while (fromBottomEdge) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                            .firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        if (down.position.y - change.position.y >= 24.dp.toPx()) {
+                            navigationVisible = true
+                            appPreferences.setEnabled("navigation_visible", true)
+                            navigationTick++
+                            change.consume()
+                            break
+                        }
+                    }
+                }
+            },
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onBackground,
             bottomBar = {
                 if (!showNowPlaying) Column {
-                    if (currentTitle.isNotBlank()) PlayerBar(showNavigationHandle = !navigationVisible)
+                    if (currentTitle.isNotBlank()) PlayerBar()
                     if (navigationVisible) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f))
                     }
-                    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .93f),
+                    if (navigationVisible) Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .93f),
                         contentColor = MaterialTheme.colorScheme.onSurface) {
-                        if (navigationVisible) {
                             val labels = mapOf(0 to "Медиатека", 1 to "Яндекс", 2 to "Видео", 3 to "Настройки")
                             val icons = mapOf(0 to VakoIcon.MUSIC, 2 to VakoIcon.VIDEO, 3 to VakoIcon.SETTINGS)
                             val visible = moduleOrder.filter { it == 0 || it == 3 ||
@@ -1643,15 +1665,6 @@ class MainActivity : ComponentActivity() {
                                     appPreferences.setEnabled("navigation_visible", false)
                                 }
                             }
-                        } else if (currentTitle.isBlank()) {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                NavigationHandle(false) {
-                                    navigationVisible = true
-                                    appPreferences.setEnabled("navigation_visible", true)
-                                    navigationTick++
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -3113,7 +3126,7 @@ class MainActivity : ComponentActivity() {
                         SettingChoice(listOf("Играть", "В очередь", "Следующим"), tapAction) {
                             tapAction = it; appPreferences.setNumber("tap_action", it)
                         }
-                        Text("Долгое нажатие выделяет трек для массовых действий.",
+                        Text("«Играть» запускает выбранный трек сразу. «В очередь» и «Следующим» сохраняют текущий трек. Долгое нажатие выделяет трек.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(onClick = ::refreshLibrary) { Text("Обновить медиатеку") }
                         Spacer(Modifier.height(12.dp))
@@ -3159,7 +3172,11 @@ class MainActivity : ComponentActivity() {
                     }
                     4 -> {
                         SettingLink("Цвета темы", "Белая, серая, чёрная и свои цвета", 7)
-                        SettingSwitch("Скрывать разделы через 15 секунд", "Вновь открыть можно ручкой внизу", autoHideNavigation) { enabled ->
+                        SettingSwitch("Показывать нижние разделы", "Вернуть скрытые разделы можно свайпом снизу", navigationVisible) { enabled ->
+                            navigationVisible = enabled; appPreferences.setEnabled("navigation_visible", enabled)
+                            navigationTick++
+                        }
+                        SettingSwitch("Скрывать разделы через 15 секунд", "Вернуть можно свайпом снизу", autoHideNavigation) { enabled ->
                             autoHideNavigation = enabled; appPreferences.setEnabled("auto_hide_navigation", enabled)
                             navigationTick++
                         }
@@ -3764,7 +3781,7 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun PlayerBar(showNavigationHandle: Boolean = false) {
+    private fun PlayerBar() {
         val narrowTextLayout = LocalConfiguration.current.screenWidthDp < 360 &&
             LocalDensity.current.fontScale >= 1.25f
         val progressFraction = CompactPlayerState.progress(currentPositionMs, durationMs)
@@ -3778,11 +3795,6 @@ class MainActivity : ComponentActivity() {
             Column {
                 Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    if (showNavigationHandle) NavigationHandle(false) {
-                        navigationVisible = true
-                        appPreferences.setEnabled("navigation_visible", true)
-                        navigationTick++
-                    }
                     if (!narrowTextLayout) {
                         cover?.let { art ->
                             Image(art, contentDescription = null,

@@ -430,6 +430,7 @@ class PlaybackService : Service() {
             .setContentText(artist)
             .setLargeIcon(albumArt)
             .setContentIntent(open)
+            .setDeleteIntent(action("stop", 4))
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
         val compact = mutableListOf<Int>()
@@ -437,7 +438,7 @@ class PlaybackService : Service() {
         if (MediaSessionPolicy.showPrevious(canSkipPrevious, prepared)) {
             builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous,
                 "Назад", action("previous", 1)).build())
-            compact += index++
+            index++
         }
         builder.addAction(Notification.Action.Builder(
                 if (prepared && player?.isPlaying == true) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
@@ -446,10 +447,11 @@ class PlaybackService : Service() {
         if (canSkipNext) {
             builder.addAction(Notification.Action.Builder(android.R.drawable.ic_media_next,
                 "Далее", action("next", 3)).build())
-            compact += index
+            compact += index++
         }
         builder.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
             "Остановить", action("stop", 4)).build())
+        compact += index
         return builder.setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)
             .setShowActionsInCompactView(*compact.toIntArray())).build()
     }

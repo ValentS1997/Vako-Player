@@ -127,6 +127,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private val controlsHandler = Handler(Looper.getMainLooper())
     private var controlsVisible = true
     private var inPip = false
+    private var pipSessionActive = false
     private val hideControls = Runnable {
         if (!inPip && ::playerView.isInitialized) {
             controlsVisible = false
@@ -736,15 +737,28 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!isInPictureInPictureMode) pipSessionActive = false
         if (::videoUri.isInitialized) refreshBookmarkMarkers()
     }
 
     override fun onPause() {
         finishSeekPreview(commit = false)
         savePosition()
-        preferences.edit().putFloat("app_volume", player.volume).apply()
-        if (isFinishing) player.pause()
+        if (::player.isInitialized) {
+            preferences.edit().putFloat("app_volume", player.volume).apply()
+            if (isFinishing) player.pause()
+        }
         super.onPause()
+    }
+
+    override fun onStop() {
+        // A visible PiP remains started. Closing its system window stops the Activity;
+        // do not leave ExoPlayer's audio running while waiting for onDestroy().
+        if (::player.isInitialized && (pipSessionActive || isFinishing)) {
+            savePosition()
+            player.pause()
+        }
+        super.onStop()
     }
 
     override fun onUserLeaveHint() {
@@ -769,6 +783,7 @@ class VideoPlayerActivity : ComponentActivity() {
         }
         enteringPip = false
         inPip = isInPictureInPictureMode
+        if (isInPictureInPictureMode) pipSessionActive = true
         playerView.useController = !isInPictureInPictureMode
         if (isInPictureInPictureMode) {
             controlsHandler.removeCallbacks(hideControls)
