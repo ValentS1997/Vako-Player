@@ -76,6 +76,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -272,6 +275,7 @@ class MainActivity : ComponentActivity() {
     private var downloading by mutableStateOf(false)
     private var progress by mutableStateOf(0f)
     private var status by mutableStateOf("")
+    private var queueFeedback by mutableStateOf<Pair<Long, String>?>(null)
     private var checkingUpdate by mutableStateOf(false)
     private var updateMessage by mutableStateOf("")
     private var updateUrl by mutableStateOf("")
@@ -1278,8 +1282,9 @@ class MainActivity : ComponentActivity() {
             is QueueItem.Local -> first.song.title
             is QueueItem.Remote -> first.track.title
         }
-        status = if (playNext) "«$addedTitle» — следующий трек; текущий продолжает играть"
-            else "«$addedTitle» — добавлен в очередь; текущий продолжает играть"
+        status = if (playNext) "«$addedTitle» — следующий трек; текущий не прерывается"
+            else "«$addedTitle» — добавлен в очередь; текущий не прерывается"
+        queueFeedback = SystemClock.uptimeMillis() to status
     }
 
     private fun moveQueueItem(from: Int, direction: Int) {
@@ -1512,6 +1517,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun App() {
         BackHandler { navigateBack() }
+        val snackbarHostState = remember { SnackbarHostState() }
+        LaunchedEffect(queueFeedback) {
+            queueFeedback?.second?.let { snackbarHostState.showSnackbar(it, duration = SnackbarDuration.Short) }
+        }
         LaunchedEffect(showNowPlaying, visualizerVisible) {
             if (showNowPlaying && visualizerVisible && prepared && visualizer == null) startVisualizer()
         }
@@ -1572,6 +1581,7 @@ class MainActivity : ComponentActivity() {
             },
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onBackground,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!showNowPlaying) Column {
                     if (currentTitle.isNotBlank()) PlayerBar()
