@@ -2,6 +2,7 @@ package ru.rikko.music
 
 import androidx.annotation.DrawableRes
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,6 +29,7 @@ internal enum class VakoIcon(@DrawableRes val drawable: Int) {
 @Composable
 internal fun VakoVector(icon: VakoIcon, description: String?, modifier: Modifier = Modifier,
                         tint: Color = Color.Unspecified) {
+    val resolvedTint = if (tint == Color.Unspecified) MaterialTheme.colorScheme.onSurfaceVariant else tint
     Icon(painter = painterResource(icon.drawable), contentDescription = description,
-        modifier = modifier, tint = tint)
+        modifier = modifier, tint = resolvedTint)
 }

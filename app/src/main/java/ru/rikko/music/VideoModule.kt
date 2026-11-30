@@ -331,7 +331,8 @@ object VideoModule {
                 if (allowed) Box {
                     VideoAction(VakoIcon.MORE, "Действия с видео", { actionsMenu = true })
                     DropdownMenu(expanded = actionsMenu, onDismissRequest = { actionsMenu = false }) {
-                        if (tab != 5) DropdownMenuItem(text = { Text("Вид видео") }, onClick = {
+                        if (tab != 5) DropdownMenuItem(text = { Text("Вид видео") },
+                            leadingIcon = { VakoVector(VakoIcon.LIST, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                             actionsMenu = false; viewMenu = true
                         })
                         if (tab == 2) DropdownMenuItem(text = { Text("Создать видеоплейлист") }, onClick = {
@@ -340,20 +341,27 @@ object VideoModule {
                         else if (tab == 3) DropdownMenuItem(text = { Text("Очистить историю") }, onClick = {
                             actionsMenu = false; inputKind = "clear_history"
                         })
-                        else DropdownMenuItem(text = { Text("Сортировка видео") }, onClick = {
+                        else DropdownMenuItem(text = { Text("Сортировка видео") },
+                            leadingIcon = { VakoVector(VakoIcon.SORT, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                             actionsMenu = false; sortMenu = true
                         })
                     }
                     DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
                         listOf("Список", "Крупная сетка", "Компактная сетка").forEachIndexed { index, label ->
-                            DropdownMenuItem(text = { Text(if (viewMode == index) "✓ $label" else label) }, onClick = {
+                            DropdownMenuItem(text = { Text(label) },
+                                leadingIcon = { VakoVector(if (index == 0) VakoIcon.LIST else VakoIcon.GRID,
+                                    null, Modifier.width(24.dp).height(24.dp)) },
+                                trailingIcon = { if (viewMode == index) VakoVector(VakoIcon.CHECK,
+                                    "Выбрано", Modifier.width(24.dp).height(24.dp)) }, onClick = {
                                 viewMode = index; navPrefs.edit().putInt("view_mode", index).apply(); viewMenu = false
                             })
                         }
                     }
                     DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                         listOf("Имя", "Сначала новые", "Длительность", "Размер").forEachIndexed { index, label ->
-                            DropdownMenuItem(text = { Text(if (sort == index) "✓ $label" else label) }, onClick = {
+                            DropdownMenuItem(text = { Text(label) },
+                                trailingIcon = { if (sort == index) VakoVector(VakoIcon.CHECK,
+                                    "Выбрано", Modifier.width(24.dp).height(24.dp)) }, onClick = {
                                 sort = index; sortMenu = false
                             })
                         }

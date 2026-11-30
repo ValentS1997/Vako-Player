@@ -2337,22 +2337,30 @@ class MainActivity : ComponentActivity() {
             Box {
                 ActionIcon(VakoIcon.MORE, "Действия с медиатекой", { actionsOpen = true })
                 DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
-                    DropdownMenuItem(text = { Text("Очередь воспроизведения") }, onClick = {
+                    DropdownMenuItem(text = { Text("Очередь воспроизведения") },
+                        leadingIcon = { VakoVector(VakoIcon.QUEUE, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                         actionsOpen = false; showQueue = true; showSound = false
                     })
-                    DropdownMenuItem(text = { Text("Обновить медиатеку") }, enabled = !scanning, onClick = {
+                    DropdownMenuItem(text = { Text("Обновить медиатеку") }, enabled = !scanning,
+                        leadingIcon = { VakoVector(VakoIcon.REFRESH, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                         actionsOpen = false; refreshLibrary()
                     })
-                    if (libraryView == 0) DropdownMenuItem(text = { Text("Вид локальной музыки") }, onClick = {
+                    if (libraryView == 0) DropdownMenuItem(text = { Text("Вид локальной музыки") },
+                        leadingIcon = { VakoVector(VakoIcon.LIST, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                         actionsOpen = false; viewMenuOpen = true
                     })
-                    if (libraryView == 0 || libraryView == 2) DropdownMenuItem(text = { Text("Сортировка медиатеки") }, onClick = {
+                    if (libraryView == 0 || libraryView == 2) DropdownMenuItem(text = { Text("Сортировка медиатеки") },
+                        leadingIcon = { VakoVector(VakoIcon.SORT, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                         actionsOpen = false; sortMenuOpen = true
                     })
                 }
                 DropdownMenu(expanded = viewMenuOpen, onDismissRequest = { viewMenuOpen = false }) {
                     listOf("Список", "Крупная сетка", "Компактная сетка").forEachIndexed { index, label ->
-                        DropdownMenuItem(text = { Text(if (audioViewMode == index) "✓ $label" else label) }, onClick = {
+                        DropdownMenuItem(text = { Text(label) },
+                            leadingIcon = { VakoVector(if (index == 0) VakoIcon.LIST else VakoIcon.GRID,
+                                null, Modifier.width(24.dp).height(24.dp)) },
+                            trailingIcon = { if (audioViewMode == index) VakoVector(VakoIcon.CHECK,
+                                "Выбрано", Modifier.width(24.dp).height(24.dp)) }, onClick = {
                             audioViewMode = index
                             getSharedPreferences("rikko_local", MODE_PRIVATE).edit().putInt("audio_view_mode", index).apply()
                             viewMenuOpen = false
@@ -2361,7 +2369,9 @@ class MainActivity : ComponentActivity() {
                 }
                 DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
                     listOf("Название", "Исполнитель", "Дата добавления").forEachIndexed { index, label ->
-                        DropdownMenuItem(text = { Text(if (sortMode == index) "✓ $label" else label) }, onClick = {
+                        DropdownMenuItem(text = { Text(label) },
+                            trailingIcon = { if (sortMode == index) VakoVector(VakoIcon.CHECK,
+                                "Выбрано", Modifier.width(24.dp).height(24.dp)) }, onClick = {
                             sortMode = index
                             if (index == 2) sortDescending = true
                             getSharedPreferences("rikko_local", MODE_PRIVATE).edit()
