@@ -468,16 +468,16 @@ object VideoModule {
             LazyColumn(Modifier.weight(1f)) {
                 if (history.isNotEmpty()) item(key = "continue") {
                     val last = history.first()
-                    Surface(onClick = { openRecent(last) }, modifier = Modifier.fillMaxWidth(),
-                        shape = VakoUi.row, color = androidx.compose.ui.graphics.Color.Transparent,
-                        contentColor = MaterialTheme.colorScheme.onSurface) {
-                        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            VakoVector(VakoIcon.PLAY, null, Modifier.width(24.dp).height(24.dp),
-                                MaterialTheme.colorScheme.primary)
-                            Text("Продолжить: ${last.title}${if (last.positionMs > 0) " · ${VideoStore.formatDuration(last.positionMs)}" else ""}",
-                                modifier = Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    Button(onClick = { openRecent(last) },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), shape = VakoUi.row) {
+                        VakoVector(VakoIcon.PLAY, null, Modifier.width(24.dp).height(24.dp),
+                            MaterialTheme.colorScheme.onPrimary)
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            Text("Продолжить последнее видео", maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                            Text("${last.title}${if (last.positionMs > 0) " · ${VideoStore.formatDuration(last.positionMs)}" else ""}",
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

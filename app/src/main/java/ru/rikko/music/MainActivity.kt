@@ -40,6 +40,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +49,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -198,7 +201,6 @@ class MainActivity : ComponentActivity() {
     private var downloadQuality by mutableStateOf(Quality.AUTO)
     private var settingsPage by mutableStateOf(0)
     private var startTab by mutableStateOf(0)
-    private var tapAction by mutableStateOf(0)
     private var folderShowFileName by mutableStateOf(false)
     private var keepScreenOn by mutableStateOf(false)
     private var compactRows by mutableStateOf(true)
@@ -516,7 +518,6 @@ class MainActivity : ComponentActivity() {
         favoritesEnabled = appPreferences.enabled("favorites")
         albumGridEnabled = appPreferences.enabled("album_grid", false)
         startTab = appPreferences.number("start_tab", 0).coerceIn(0, 1)
-        tapAction = appPreferences.number("tap_action", 0).coerceIn(0, 2)
         folderShowFileName = appPreferences.enabled("folder_file_name", false)
         keepScreenOn = appPreferences.enabled("keep_screen_on", false)
         compactRows = appPreferences.enabled("compact_rows", true)
@@ -1142,19 +1143,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun tapLocal(song: LocalSong, source: List<LocalSong>) {
-        when (tapAction) {
-            1 -> addToQueue(QueueItem.Local(song), false)
-            2 -> addToQueue(QueueItem.Local(song), true)
-            else -> playLocal(song, source)
-        }
+        playLocal(song, source)
     }
 
     private fun tapRemote(track: Track, source: List<Track>) {
-        when (tapAction) {
-            1 -> addToQueue(QueueItem.Remote(track), false)
-            2 -> addToQueue(QueueItem.Remote(track), true)
-            else -> playRemote(track, source)
-        }
+        playRemote(track, source)
     }
 
     private fun playQueueItem() {
@@ -3132,11 +3125,7 @@ class MainActivity : ComponentActivity() {
                             folderShowFileName = enabled; appPreferences.setEnabled("folder_file_name", enabled)
                         }
                         Spacer(Modifier.height(12.dp))
-                        Text("Нажатие на трек", style = MaterialTheme.typography.titleMedium)
-                        SettingChoice(listOf("Играть", "В очередь", "Следующим"), tapAction) {
-                            tapAction = it; appPreferences.setNumber("tap_action", it)
-                        }
-                        Text("«Играть» запускает выбранный трек сразу. «В очередь» и «Следующим» сохраняют текущий трек. Долгое нажатие выделяет трек.",
+                        Text("Нажатие на трек сразу запускает его. Действия с очередью доступны через меню ⋮. Долгое нажатие выделяет трек.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(onClick = ::refreshLibrary) { Text("Обновить медиатеку") }
                         Spacer(Modifier.height(12.dp))
@@ -3882,10 +3871,17 @@ class MainActivity : ComponentActivity() {
                         Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(bottom = 10.dp).height(3.dp)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .22f))) {
-                        Box(Modifier.fillMaxWidth(shown).height(3.dp)
-                            .background(MaterialTheme.colorScheme.primary))
+                    BoxWithConstraints(Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+                        .padding(bottom = 3.dp).height(18.dp)) {
+                        Box(Modifier.fillMaxWidth().height(3.dp).align(Alignment.Center)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .22f))) {
+                            Box(Modifier.fillMaxWidth(shown).height(3.dp)
+                                .background(MaterialTheme.colorScheme.primary))
+                        }
+                        Box(Modifier.align(Alignment.CenterStart)
+                            .offset(x = (maxWidth - 16.dp) * shown)
+                            .size(16.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape))
                     }
                 } else Box(Modifier.fillMaxWidth().height(3.dp)
                     .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .22f))

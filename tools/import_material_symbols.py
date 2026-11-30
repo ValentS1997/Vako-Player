@@ -19,7 +19,7 @@ NAMES = (
     "grid_view", "keyboard_arrow_down", "keyboard_arrow_up", "library_music",
     "lock", "lock_open", "more_vert", "music_note", "pause",
     "picture_in_picture_alt", "play_arrow", "queue_music", "refresh",
-    "repeat", "repeat_one", "search", "settings", "shuffle", "skip_next",
+    "repeat", "repeat_one", "screen_rotation", "search", "settings", "shuffle", "skip_next",
     "skip_previous", "sort", "stop", "timer", "video_library", "view_list",
 )
 

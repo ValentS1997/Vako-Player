@@ -20,6 +20,7 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Binder
+import android.os.Bundle
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
@@ -64,6 +65,7 @@ class PlaybackService : Service() {
     private lateinit var session: MediaSession
     private val notificationId = 11
     private val channelId = "rikko_playback"
+    private val stopCustomAction = "ru.rikko.music.action.STOP"
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private val audioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -135,6 +137,9 @@ class PlaybackService : Service() {
             override fun onPlay() { resume() }
             override fun onPause() { pause() }
             override fun onStop() { stop() }
+            override fun onCustomAction(action: String, extras: Bundle?) {
+                if (action == stopCustomAction) stop()
+            }
             override fun onSkipToNext() { listener?.onNext() ?: advanceOffline(1) }
             override fun onSkipToPrevious() { listener?.onPrevious() ?: advanceOffline(-1) }
             override fun onSeekTo(pos: Long) { seekTo(pos.toInt()) }
@@ -408,10 +413,13 @@ class PlaybackService : Service() {
         if (canSkipNext) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
         if (MediaSessionPolicy.showPrevious(canSkipPrevious, prepared)) actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
         if (prepared) actions = actions or PlaybackState.ACTION_SEEK_TO
-        session.setPlaybackState(PlaybackState.Builder()
+        val stateBuilder = PlaybackState.Builder()
             .setActions(actions)
-            .setState(state, if (prepared) player?.currentPosition?.toLong() ?: 0 else 0, if (isPlaying) audioSpeed else 0f)
-            .build())
+            .setState(state, if (prepared) player?.currentPosition?.toLong() ?: 0 else 0,
+                if (isPlaying) audioSpeed else 0f)
+        if (title.isNotBlank()) stateBuilder.addCustomAction(
+            PlaybackState.CustomAction.Builder(stopCustomAction, "Закрыть плеер", R.drawable.msr_close).build())
+        session.setPlaybackState(stateBuilder.build())
         if (title.isNotBlank()) getSystemService(NotificationManager::class.java).notify(notificationId, notification())
     }
 

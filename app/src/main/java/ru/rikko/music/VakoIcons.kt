@@ -23,7 +23,8 @@ internal enum class VakoIcon(@DrawableRes val drawable: Int) {
     NAV_COLLAPSE(R.drawable.msr_keyboard_arrow_down), NAV_EXPAND(R.drawable.msr_keyboard_arrow_up),
     FOLDER(R.drawable.msr_folder), FAVORITE(R.drawable.msr_favorite),
     PIP(R.drawable.msr_picture_in_picture_alt), CHEVRON(R.drawable.msr_chevron_right),
-    FORWARD(R.drawable.msr_arrow_forward), NOTE(R.drawable.msr_music_note), CHECK(R.drawable.msr_check);
+    FORWARD(R.drawable.msr_arrow_forward), NOTE(R.drawable.msr_music_note), CHECK(R.drawable.msr_check),
+    ROTATE(R.drawable.msr_screen_rotation);
 }
 
 @Composable

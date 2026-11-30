@@ -108,6 +108,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private var holdSpeed = false
     private var enteringPip = false
     private var selectedSpeed = 1f
+    private var orientationMode = 0 // landscape, portrait, system rotation
     private var playlistItems: List<String> = emptyList()
     private var playlistIndex = -1
     private lateinit var previousButton: ImageButton
@@ -155,7 +156,7 @@ class VideoPlayerActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, lockedBack)
         videoUri = intent.data ?: run { finish(); return }
         activePlayer = WeakReference(this)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        applyOrientation(preferences.getInt("orientation_mode", 0))
         playlistItems = intent.getStringArrayListExtra(EXTRA_QUEUE).orEmpty()
         if (playlistItems.isEmpty()) intent.getStringExtra(EXTRA_PLAYLIST)?.let { name ->
             playlistItems = VideoPlaylistStore(this).get(name)?.items.orEmpty()
@@ -359,7 +360,7 @@ class VideoPlayerActivity : ComponentActivity() {
         button(VakoIcon.MORE, "Настройки видео") {
             popup(listOf(
                 if (marks.isFavorite(videoUri.toString())) "Убрать из избранного" else "В избранное",
-                "Закладка здесь", "Скорость", "Громкость", "Размер видео", "Субтитры", "Ориентация")) { choice ->
+                "Закладка здесь", "Скорость", "Громкость", "Размер видео", "Субтитры")) { choice ->
                 when (choice) {
                     0 -> {
                         val added = marks.toggleFavorite(videoUri.toString())
@@ -384,17 +385,10 @@ class VideoPlayerActivity : ComponentActivity() {
                             zoom = 1f; panX = 0f; panY = 0f; applyZoom()
                         }.show()
                     5 -> showSubtitleMenu()
-                    6 -> android.app.AlertDialog.Builder(this).setTitle("Ориентация")
-                        .setItems(arrayOf("Автоповорот", "Портрет", "Альбомная")) { _, index ->
-                            requestedOrientation = intArrayOf(
-                                ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR,
-                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-                                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                            )[index]
-                        }.show()
                 }
             }
         }
+        button(VakoIcon.ROTATE, "Режим ориентации видео") { showOrientationMenu() }
         button(VakoIcon.PIP, "Картинка в картинке") {
             enterPip()
         }
@@ -733,6 +727,25 @@ class VideoPlayerActivity : ComponentActivity() {
     private fun popup(entries: List<String>, action: (Int) -> Unit) {
         android.app.AlertDialog.Builder(this).setTitle("Действия с видео")
             .setItems(entries.toTypedArray()) { _, index -> action(index) }.show()
+    }
+
+    private fun applyOrientation(mode: Int) {
+        orientationMode = mode.coerceIn(0, 2)
+        requestedOrientation = when (orientationMode) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            2 -> ActivityInfo.SCREEN_ORIENTATION_USER
+            else -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        preferences.edit().putInt("orientation_mode", orientationMode).apply()
+    }
+
+    private fun showOrientationMenu() {
+        android.app.AlertDialog.Builder(this).setTitle("Ориентация видео")
+            .setSingleChoiceItems(arrayOf("Горизонтальный", "Вертикальный", "Автоматический"),
+                orientationMode) { dialog, index ->
+                applyOrientation(index)
+                dialog.dismiss()
+            }.setNegativeButton("Отмена", null).show()
     }
 
     override fun onResume() {
