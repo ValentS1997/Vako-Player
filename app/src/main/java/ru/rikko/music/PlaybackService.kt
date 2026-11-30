@@ -37,6 +37,7 @@ class PlaybackService : Service() {
         fun onPlaybackStateChanged(playing: Boolean)
         fun onNext()
         fun onPrevious()
+        fun onStopped()
     }
 
     inner class LocalBinder : Binder() { val service: PlaybackService get() = this@PlaybackService }
@@ -133,6 +134,7 @@ class PlaybackService : Service() {
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() { resume() }
             override fun onPause() { pause() }
+            override fun onStop() { stop() }
             override fun onSkipToNext() { listener?.onNext() ?: advanceOffline(1) }
             override fun onSkipToPrevious() { listener?.onPrevious() ?: advanceOffline(-1) }
             override fun onSeekTo(pos: Long) { seekTo(pos.toInt()) }
@@ -147,12 +149,14 @@ class PlaybackService : Service() {
             "play_pause" -> if (player == null) resume() else toggle()
             "next" -> listener?.onNext() ?: advanceOffline(1)
             "previous" -> listener?.onPrevious() ?: advanceOffline(-1)
+            "stop" -> stop()
         }
         return START_STICKY
     }
 
     fun play(url: String?, uri: Uri?, newTitle: String, newArtist: String, coverUri: String? = null) {
         releasePlayer()
+        session.isActive = true
         currentLocalUri = uri?.toString()
         playWhenPrepared = true
         title = newTitle
@@ -319,11 +323,16 @@ class PlaybackService : Service() {
     }
 
     fun stop() {
+        cancelSleepTimer()
         releasePlayer()
+        playWhenPrepared = false
         title = ""
         artist = ""
         updateSession()
+        session.isActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(notificationId)
+        listener?.onStopped()
         stopSelf()
     }
 
@@ -394,7 +403,8 @@ class PlaybackService : Service() {
             MediaSessionPolicy.Mode.PLAYING -> PlaybackState.STATE_PLAYING
             MediaSessionPolicy.Mode.PAUSED -> PlaybackState.STATE_PAUSED
         }
-        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
+        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP
         if (canSkipNext) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
         if (MediaSessionPolicy.showPrevious(canSkipPrevious, prepared)) actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
         if (prepared) actions = actions or PlaybackState.ACTION_SEEK_TO
@@ -438,6 +448,8 @@ class PlaybackService : Service() {
                 "Далее", action("next", 3)).build())
             compact += index
         }
+        builder.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
+            "Остановить", action("stop", 4)).build())
         return builder.setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)
             .setShowActionsInCompactView(*compact.toIntArray())).build()
     }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.foundation.text.KeyboardActions
@@ -142,10 +143,14 @@ fun VakoSearchField(value: String, onValueChange: (String) -> Unit, label: Strin
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },
-        leadingIcon = { Text("⌕", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        leadingIcon = { VakoVector(VakoIcon.SEARCH, null, Modifier.width(24.dp).height(24.dp),
+            MaterialTheme.colorScheme.onSurfaceVariant) },
         trailingIcon = if (value.isBlank()) null else ({
             IconButton(onClick = { onValueChange("") },
-                modifier = Modifier.semantics { contentDescription = "Очистить поиск" }) { Text("×") }
+                modifier = Modifier.semantics { contentDescription = "Очистить поиск" }) {
+                VakoVector(VakoIcon.CLOSE, null, Modifier.width(24.dp).height(24.dp),
+                    MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }),
         singleLine = true,
         shape = VakoUi.panel,

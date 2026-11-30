@@ -14,6 +14,15 @@ class CompactUiPolicyTest {
         assertEquals(1f, CompactPlayerState.progress(2000, 1000))
     }
 
+    @Test fun compactSeekRejectsUnavailableMediaAndClampsTouchPosition() {
+        assertNull(CompactPlayerState.seekPosition(.5f, 0, true))
+        assertNull(CompactPlayerState.seekPosition(.5f, 1000, false))
+        assertNull(CompactPlayerState.seekPosition(Float.NaN, 1000, true))
+        assertEquals(0, CompactPlayerState.seekPosition(-1f, 1000, true))
+        assertEquals(1000, CompactPlayerState.seekPosition(2f, 1000, true))
+        assertEquals(250, CompactPlayerState.seekPosition(.25f, 1000, true))
+    }
+
     @Test fun navigationDefaultsVisibleAndOnlyDeliberateSwipesChangeIt() {
         assertFalse(NavigationBehavior.shouldAutoHide(false, true, false))
         assertTrue(NavigationBehavior.shouldAutoHide(true, true, false))
@@ -37,6 +46,6 @@ class CompactUiPolicyTest {
     }
 
     @Test fun navigationQueueDragAndSoundHaveDistinctVisibleGlyphs() {
-        assertEquals(UiGlyphs.distinctActions.size, UiGlyphs.distinctActions.distinct().size)
+        assertEquals(VakoIcon.entries.size, VakoIcon.entries.map { it.drawable }.distinct().size)
     }
 }

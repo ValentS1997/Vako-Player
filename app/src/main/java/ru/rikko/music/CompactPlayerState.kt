@@ -4,6 +4,10 @@ package ru.rikko.music
 object CompactPlayerState {
     fun progress(positionMs: Int, durationMs: Int): Float =
         if (durationMs <= 0) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+
+    fun seekPosition(fraction: Float, durationMs: Int, enabled: Boolean): Int? =
+        if (!enabled || durationMs <= 0 || !fraction.isFinite()) null
+        else (fraction.coerceIn(0f, 1f) * durationMs).toInt()
 }
 
 object NavigationBehavior {

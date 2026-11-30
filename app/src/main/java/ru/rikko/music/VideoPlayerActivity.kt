@@ -22,6 +22,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.ImageButton
 import android.widget.Toast
 import android.widget.SeekBar
 import android.widget.EditText
@@ -109,9 +110,9 @@ class VideoPlayerActivity : ComponentActivity() {
     private var selectedSpeed = 1f
     private var playlistItems: List<String> = emptyList()
     private var playlistIndex = -1
-    private lateinit var previousButton: TextView
-    private lateinit var nextButton: TextView
-    private lateinit var unlockButton: TextView
+    private lateinit var previousButton: ImageButton
+    private lateinit var nextButton: ImageButton
+    private lateinit var unlockButton: ImageButton
     private var controlsLocked = false
     private val lockedBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -333,26 +334,18 @@ class VideoPlayerActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(8.dp, 0, 8.dp, 0)
         }
-        fun button(label: String, action: (View) -> Unit) {
-            toolbar.addView(TextView(this).apply {
-                text = label
-                textSize = 24f
-                setTextColor(chrome.accent)
-                gravity = Gravity.CENTER
-                setPadding(7.dp, 0, 7.dp, 0)
+        fun button(icon: VakoIcon, description: String, action: (View) -> Unit) {
+            toolbar.addView(ImageButton(this).apply {
+                setImageResource(icon.drawable)
+                setColorFilter(chrome.accent)
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                background = null
+                setPadding(12.dp, 12.dp, 12.dp, 12.dp)
                 setOnClickListener { action(it) }
-                contentDescription = when (label) {
-                    "⋮" -> "Настройки видео"
-                    "▣" -> "Маленькое окно"
-                    "🔒" -> "Заблокировать управление"
-                    "←" -> "Назад"
-                    "‹" -> "Предыдущее видео"
-                    "›" -> "Следующее видео"
-                    else -> label
-                }
+                contentDescription = description
             }, LinearLayout.LayoutParams(48.dp, 48.dp))
         }
-        button("←") { finish() }
+        button(VakoIcon.BACK, "Назад") { finish() }
         titleView = TextView(this).apply {
             text = intent.getStringExtra(EXTRA_TITLE) ?: videoTitle(videoUri)
             setTextColor(chrome.text)
@@ -361,8 +354,8 @@ class VideoPlayerActivity : ComponentActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         toolbar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        button("🔒") { lockControls() }
-        button("⋮") {
+        button(VakoIcon.LOCK, "Заблокировать управление") { lockControls() }
+        button(VakoIcon.MORE, "Настройки видео") {
             popup(listOf(
                 if (marks.isFavorite(videoUri.toString())) "Убрать из избранного" else "В избранное",
                 "Закладка здесь", "Скорость", "Громкость", "Размер видео", "Субтитры", "Ориентация")) { choice ->
@@ -401,7 +394,7 @@ class VideoPlayerActivity : ComponentActivity() {
                 }
             }
         }
-        button("▣") {
+        button(VakoIcon.PIP, "Картинка в картинке") {
             enterPip()
         }
         root.addView(toolbar)
@@ -421,10 +414,11 @@ class VideoPlayerActivity : ComponentActivity() {
             addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(gestureOverlay, FrameLayout.LayoutParams(260.dp, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
-        unlockButton = TextView(this).apply {
-            text = "🔓"
-            textSize = 30f
-            gravity = Gravity.CENTER
+        unlockButton = ImageButton(this).apply {
+            setImageResource(VakoIcon.UNLOCK.drawable)
+            setColorFilter(chrome.accent)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            setPadding(14.dp, 14.dp, 14.dp, 14.dp)
             contentDescription = "Разблокировать управление"
             background = null
             setOnClickListener {
@@ -444,19 +438,21 @@ class VideoPlayerActivity : ComponentActivity() {
             }
             refreshBookmarkMarkers()
         }
-        fun navigationButton(label: String, description: String, offset: Int, action: () -> Unit): TextView = TextView(this).apply {
-            text = label; textSize = 30f; setTextColor(chrome.accent)
+        fun navigationButton(icon: VakoIcon, description: String, offset: Int, action: () -> Unit): ImageButton = ImageButton(this).apply {
+            setImageResource(icon.drawable)
+            setColorFilter(chrome.accent)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            setPadding(10.dp, 10.dp, 10.dp, 10.dp)
             contentDescription = description
-            this.gravity = Gravity.CENTER
             background = null
             setOnClickListener { action() }
             translationX = offset.dp.toFloat()
             videoContainer.addView(this, FrameLayout.LayoutParams(48.dp, 48.dp, Gravity.CENTER))
         }
-        previousButton = navigationButton("⏮", "Предыдущее видео", -142) {
+        previousButton = navigationButton(VakoIcon.PREVIOUS, "Предыдущее видео", -142) {
             if (playlistIndex > 0) switchVideo(playlistIndex - 1)
         }
-        nextButton = navigationButton("⏭", "Следующее видео", 142) {
+        nextButton = navigationButton(VakoIcon.NEXT, "Следующее видео", 142) {
             if (playlistIndex in 0 until playlistItems.lastIndex) switchVideo(playlistIndex + 1)
         }
         updateNavigationButtons()
