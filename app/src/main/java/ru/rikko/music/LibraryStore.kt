@@ -54,6 +54,20 @@ class LibraryStore(private val context: Context) {
         }
     }
 
+    /** Remove references after Android has deleted the underlying audio files. */
+    fun forgetUris(removed: Set<String>) {
+        if (removed.isEmpty()) return
+        listOf("uris", "recent", "favorites").forEach { key ->
+            putStrings(key, strings(key).filterNot(removed::contains))
+        }
+        val playlists = playlistsJson()
+        for (name in playlists.keys()) {
+            val remaining = playlistUris(name).filterNot(removed::contains)
+            playlists.put(name, JSONArray(remaining))
+        }
+        prefs.edit().putString("playlists", playlists.toString()).apply()
+    }
+
     fun songs(): List<LocalSong> {
         val found = linkedMapOf<String, LocalSong>()
         if (hasAudioPermission()) {
