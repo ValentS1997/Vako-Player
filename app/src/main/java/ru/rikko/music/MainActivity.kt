@@ -616,6 +616,10 @@ class MainActivity : ComponentActivity() {
         paletteRole?.let { outState.putString("palette_role", it.name) }
         outState.putString("palette_draft_hex", paletteDraftHex)
         outState.putFloat("palette_hue", paletteHue)
+        outState.putStringArrayList("audio_delete_batch", ArrayList(audioDeleteBatch.map { it.uri.toString() }))
+        outState.putStringArrayList("audio_delete_completed", ArrayList(audioDeleteCompleted))
+        outState.putStringArrayList("audio_delete_failed", ArrayList(audioDeleteFailed))
+        outState.putString("legacy_delete_approval_uri", legacyDeleteApprovalUri)
         super.onSaveInstanceState(outState)
     }
 
@@ -1652,14 +1656,6 @@ class MainActivity : ComponentActivity() {
         unbindService(playbackConnection)
         if (::playbackStatsStore.isInitialized) playbackStatsStore.close()
         super.onDestroy()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        outState.putStringArrayList("audio_delete_batch", ArrayList(audioDeleteBatch.map { it.uri.toString() }))
-        outState.putStringArrayList("audio_delete_completed", ArrayList(audioDeleteCompleted))
-        outState.putStringArrayList("audio_delete_failed", ArrayList(audioDeleteFailed))
-        outState.putString("legacy_delete_approval_uri", legacyDeleteApprovalUri)
-        super.onSaveInstanceState(outState)
     }
 
     override fun onStop() {
