@@ -237,6 +237,12 @@ class MainActivity : ComponentActivity() {
     private var pendingMediaEdits = emptyList<MediaEdit>()
     private var failedMediaEdits by mutableStateOf<List<MediaEdit>>(emptyList())
     private var pendingMediaDescription = ""
+    private var pendingDeleteSongs by mutableStateOf<List<LocalSong>>(emptyList())
+    private var audioDeleteBatch = emptyList<LocalSong>()
+    private var audioDeleteCompleted = emptySet<String>()
+    private var audioDeleteFailed = emptySet<String>()
+    private var legacyDeleteApprovalUri: String? = null
+    private var legacyDeleteApprovalGranted = false
     private var token by mutableStateOf("")
     private var tokenInput by mutableStateOf("")
     private var query by mutableStateOf("")
@@ -495,8 +501,30 @@ class MainActivity : ComponentActivity() {
         else status = "Изменение файлов отменено"
     }
 
+    private val audioDeletePermission = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (result.resultCode == Activity.RESULT_OK) finishAudioDelete(audioDeleteBatch.map { it.uri.toString() }.toSet())
+            else { clearAudioDeleteBatch(); status = "Удаление файлов отменено" }
+        } else {
+            val uri = legacyDeleteApprovalUri
+            legacyDeleteApprovalGranted = result.resultCode == Activity.RESULT_OK
+            if (!legacyDeleteApprovalGranted && uri != null) {
+                audioDeleteFailed = audioDeleteFailed + uri
+                legacyDeleteApprovalUri = null
+            }
+            deleteLegacyAudioBatch()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.let { state ->
+            audioDeleteBatch = state.getStringArrayList("audio_delete_batch").orEmpty()
+                .map { LocalSong(Uri.parse(it), it) }
+            audioDeleteCompleted = state.getStringArrayList("audio_delete_completed").orEmpty().toSet()
+            audioDeleteFailed = state.getStringArrayList("audio_delete_failed").orEmpty().toSet()
+            legacyDeleteApprovalUri = state.getString("legacy_delete_approval_uri")
+        }
         bindService(Intent(this, PlaybackService::class.java), playbackConnection, Context.BIND_AUTO_CREATE)
         tokenStore = TokenStore(this)
         libraryStore = LibraryStore(this)
@@ -1017,6 +1045,106 @@ class MainActivity : ComponentActivity() {
         selectedLocalUris = if (uri in selectedLocalUris) selectedLocalUris - uri else selectedLocalUris + uri
     }
 
+    private fun clearAudioDeleteBatch() {
+        audioDeleteBatch = emptyList()
+        audioDeleteCompleted = emptySet()
+        audioDeleteFailed = emptySet()
+        legacyDeleteApprovalUri = null
+        legacyDeleteApprovalGranted = false
+    }
+
+    private fun requestAudioDelete(songs: List<LocalSong>) {
+        val unique = songs.distinctBy { it.uri.toString() }
+        if (unique.isEmpty()) return
+        if (unique.any { it.uri.authority != MediaStore.AUTHORITY }) {
+            status = "Файлы, добавленные через системный выбор, нельзя удалить без разрешения на запись. Удалите их в файловом менеджере."
+            return
+        }
+        audioDeleteBatch = unique
+        audioDeleteCompleted = emptySet()
+        audioDeleteFailed = emptySet()
+        legacyDeleteApprovalUri = null
+        legacyDeleteApprovalGranted = false
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val request = MediaStore.createDeleteRequest(contentResolver, unique.map { it.uri })
+                audioDeletePermission.launch(IntentSenderRequest.Builder(request.intentSender).build())
+            } else deleteLegacyAudioBatch()
+        } catch (e: Exception) {
+            clearAudioDeleteBatch()
+            status = "Не удалось запросить удаление: ${e.message ?: "ошибка"}"
+        }
+    }
+
+    private fun deleteLegacyAudioBatch() {
+        val batch = audioDeleteBatch
+        val completed = audioDeleteCompleted
+        val failed = audioDeleteFailed
+        val approvedUri = legacyDeleteApprovalUri
+        val approved = legacyDeleteApprovalGranted
+        backgroundTask {
+            val succeededNow = mutableSetOf<String>()
+            val failedNow = mutableSetOf<String>()
+            for (song in batch) {
+                val key = song.uri.toString()
+                if (key in completed || key in failed) continue
+                try {
+                    if (contentResolver.delete(song.uri, null, null) > 0) succeededNow += key
+                    else failedNow += key
+                } catch (e: RecoverableSecurityException) {
+                    if (approved && approvedUri == key) {
+                        failedNow += key
+                        continue
+                    }
+                    postIfActive {
+                        audioDeleteCompleted = audioDeleteCompleted + succeededNow
+                        audioDeleteFailed = audioDeleteFailed + failedNow
+                        legacyDeleteApprovalUri = key
+                        legacyDeleteApprovalGranted = false
+                        try {
+                            audioDeletePermission.launch(IntentSenderRequest.Builder(e.userAction.actionIntent.intentSender).build())
+                        } catch (_: Exception) {
+                            audioDeleteFailed = audioDeleteFailed + key
+                            legacyDeleteApprovalUri = null
+                            deleteLegacyAudioBatch()
+                        }
+                    }
+                    return@backgroundTask
+                } catch (_: Exception) { failedNow += key }
+            }
+            postIfActive {
+                audioDeleteCompleted = audioDeleteCompleted + succeededNow
+                audioDeleteFailed = audioDeleteFailed + failedNow
+                finishAudioDelete(audioDeleteCompleted)
+            }
+        }
+    }
+
+    private fun finishAudioDelete(deleted: Set<String>) {
+        val total = audioDeleteBatch.size
+        val failed = audioDeleteFailed.size
+        if (deleted.isNotEmpty()) {
+            libraryStore.forgetUris(deleted)
+            selectedLocalUris = selectedLocalUris - deleted
+            favoriteUris = libraryStore.favoriteUris()
+            recentUris = libraryStore.recentUris()
+            val current = (queue.getOrNull(queueIndex) as? QueueItem.Local)?.song?.uri?.toString()
+            if (current in deleted) playbackService?.stop()
+            val removedBefore = queue.take(queueIndex.coerceAtLeast(0)).count {
+                it is QueueItem.Local && it.song.uri.toString() in deleted
+            }
+            queue = queue.filterNot { it is QueueItem.Local && it.song.uri.toString() in deleted }
+            queueIndex = if (queue.isEmpty()) -1 else (queueIndex - removedBefore).coerceIn(0, queue.lastIndex)
+            resetShuffleOrder()
+            if (::savedQueueStore.isInitialized) savedQueueStore.saveCurrent(queueSnapshot())
+            libraryRevision++
+            refreshLibrary()
+        }
+        status = if (failed == 0) "Удалено с устройства: ${deleted.size}"
+            else "Удалено с устройства: ${deleted.size} из $total. Не удалось удалить: $failed"
+        clearAudioDeleteBatch()
+    }
+
     private fun toggleFavorite(song: LocalSong) {
         val added = libraryStore.toggleFavorite(song.uri)
         favoriteUris = libraryStore.favoriteUris()
@@ -1526,6 +1654,14 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putStringArrayList("audio_delete_batch", ArrayList(audioDeleteBatch.map { it.uri.toString() }))
+        outState.putStringArrayList("audio_delete_completed", ArrayList(audioDeleteCompleted))
+        outState.putStringArrayList("audio_delete_failed", ArrayList(audioDeleteFailed))
+        outState.putString("legacy_delete_approval_uri", legacyDeleteApprovalUri)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onStop() {
         if (::savedQueueStore.isInitialized && queueRestored) savedQueueStore.saveCurrent(queueSnapshot())
         stopVisualizer()
@@ -1731,6 +1867,21 @@ class MainActivity : ComponentActivity() {
         if (pendingRenameSong != null || pendingRenameFolder != null) RenameMediaDialog()
         if (pendingMoveSong != null || pendingMoveSongs.isNotEmpty() || pendingMoveFolder != null) MoveMediaDialog()
         if (pendingInfoSong != null) SongInfoDialog()
+        if (pendingDeleteSongs.isNotEmpty()) {
+            val songs = pendingDeleteSongs
+            AlertDialog(
+                onDismissRequest = { pendingDeleteSongs = emptyList() },
+                title = { Text(if (songs.size == 1) "Удалить аудиофайл?" else "Удалить ${songs.size} аудиофайлов?") },
+                text = { Text(if (songs.size == 1)
+                    "«${songs.first().title}» будет удалён с устройства. Это также уберёт его из локальных плейлистов."
+                    else "Выбранные файлы будут удалены с устройства и убраны из локальных плейлистов. Android запросит подтверждение.") },
+                confirmButton = { TextButton(onClick = {
+                    pendingDeleteSongs = emptyList()
+                    requestAudioDelete(songs)
+                }) { Text("Удалить с устройства") } },
+                dismissButton = { TextButton(onClick = { pendingDeleteSongs = emptyList() }) { Text("Отмена") } }
+            )
+        }
         if (showSaveQueue) SaveQueueDialog()
         if (showSavedQueues) SavedQueuesDialog()
         if (showClearQueue) ClearQueueDialog()
@@ -2510,6 +2661,9 @@ class MainActivity : ComponentActivity() {
             }) { Text("В избранное") }
             TextButton(onClick = { pendingMoveSongs = selected; moveSearch = ""; editError = "" },
                 enabled = selected.map(LocalSong::volume).distinct().size == 1) { Text("Переместить…") }
+            TextButton(onClick = { pendingDeleteSongs = selected }, enabled = selected.isNotEmpty()) {
+                Text("Удалить с устройства…")
+            }
         }
     }
 
@@ -3045,6 +3199,9 @@ class MainActivity : ComponentActivity() {
                     })
                     DropdownMenuItem(text = { Text("Переместить в папку…") }, onClick = {
                         menuOpen = false; pendingMoveSong = song; moveSearch = ""; editError = ""
+                    })
+                    DropdownMenuItem(text = { Text("Удалить файл с устройства…") }, onClick = {
+                        menuOpen = false; pendingDeleteSongs = listOf(song)
                     })
                     DropdownMenuItem(text = { Text("Отправить файл…") }, onClick = {
                         menuOpen = false; shareSong(song)
