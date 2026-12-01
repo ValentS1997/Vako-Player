@@ -34,6 +34,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -232,7 +233,6 @@ class MainActivity : ComponentActivity() {
     private var moduleOrder by mutableStateOf(listOf(0, 1, 2, 3))
     private var navigationVisible by mutableStateOf(true)
     private var autoHideNavigation by mutableStateOf(false)
-    private var showSquarePlayer by mutableStateOf(false)
     private var navigationTick by mutableStateOf(0)
     private var draggedModule by mutableStateOf<Int?>(null)
     private var navigationDragOffset = 0f
@@ -365,7 +365,6 @@ class MainActivity : ComponentActivity() {
             currentPositionMs = 0
             durationMs = 0
             showNowPlaying = false
-            showSquarePlayer = false
             stopVisualizer()
         }
     }
@@ -1707,7 +1706,6 @@ class MainActivity : ComponentActivity() {
         if (pendingMoveSong != null || pendingMoveSongs.isNotEmpty() || pendingMoveFolder != null) MoveMediaDialog()
         if (pendingInfoSong != null) SongInfoDialog()
         if (showSaveQueue) SaveQueueDialog()
-        if (showSquarePlayer) SquarePlayerDialog()
         if (showSavedQueues) SavedQueuesDialog()
         if (showClearQueue) ClearQueueDialog()
         if (pendingDeleteQueueName.isNotBlank()) DeleteSavedQueueDialog()
@@ -3795,38 +3793,46 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.height(CompactPlayerState.TOTAL_HEIGHT_DP.dp)) {
                 Row(Modifier.fillMaxWidth().height(CompactPlayerState.ROW_HEIGHT_DP.dp).padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    if (!narrowTextLayout) {
-                        cover?.let { art ->
-                            Image(art, contentDescription = null,
-                                modifier = Modifier.width(32.dp).height(32.dp), contentScale = ContentScale.Crop)
-                        } ?: Box(Modifier.width(32.dp).height(32.dp),
-                            contentAlignment = Alignment.Center) {
-                            VakoVector(VakoIcon.NOTE, null, Modifier.width(20.dp).height(20.dp), MaterialTheme.colorScheme.primary)
+                    Row(Modifier.weight(1f).height(48.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { showNowPlaying = true }, onLongPress = {})
                         }
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    Column(Modifier.weight(1f).height(48.dp).combinedClickable(
-                        onClick = { showNowPlaying = true }, onLongClick = { showSquarePlayer = true })
-                        .semantics { contentDescription = "Открыть полный плеер; удержать для квадратного мини-плеера: $currentTitle" },
-                        verticalArrangement = Arrangement.Center) {
-                        Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                        if (!narrowTextLayout && fontScale < 1.3f && currentArtist.isNotBlank()) Text(currentArtist, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Box(Modifier.width(if (screenWidthDp >= 400) 78.dp else 42.dp).height(48.dp),
-                        contentAlignment = Alignment.Center) {
-                        val preview = scrubFraction
-                        if (preview != null && durationMs > 0) {
-                            Text(if (screenWidthDp >= 400) {
-                                "${formatTime((preview * durationMs).toInt())} / ${formatTime(durationMs)}"
-                            } else formatTime((preview * durationMs).toInt()),
-                                maxLines = 1, overflow = TextOverflow.Clip,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary)
-                        } else if (screenWidthDp >= 400 && fontScale < 1.5f && miniSpectrumEnabled && playing) {
-                            MiniSpectrum(Modifier.width(28.dp).height(18.dp))
+                        .semantics {
+                            contentDescription = "Открыть основной плеер: $currentTitle"
+                            onClick { showNowPlaying = true; true }
+                        },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (!narrowTextLayout) {
+                            cover?.let { art ->
+                                Image(art, contentDescription = null,
+                                    modifier = Modifier.width(32.dp).height(32.dp), contentScale = ContentScale.Crop)
+                            } ?: Box(Modifier.width(32.dp).height(32.dp),
+                                contentAlignment = Alignment.Center) {
+                                VakoVector(VakoIcon.NOTE, null, Modifier.width(20.dp).height(20.dp), MaterialTheme.colorScheme.primary)
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Column(Modifier.weight(1f).height(48.dp),
+                            verticalArrangement = Arrangement.Center) {
+                            Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            if (!narrowTextLayout && fontScale < 1.3f && currentArtist.isNotBlank()) Text(currentArtist, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Box(Modifier.width(if (screenWidthDp >= 400) 78.dp else 42.dp).height(48.dp),
+                            contentAlignment = Alignment.Center) {
+                            val preview = scrubFraction
+                            if (preview != null && durationMs > 0) {
+                                Text(if (screenWidthDp >= 400) {
+                                    "${formatTime((preview * durationMs).toInt())} / ${formatTime(durationMs)}"
+                                } else formatTime((preview * durationMs).toInt()),
+                                    maxLines = 1, overflow = TextOverflow.Clip,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary)
+                            } else if (screenWidthDp >= 400 && fontScale < 1.5f && miniSpectrumEnabled && playing) {
+                                MiniSpectrum(Modifier.width(28.dp).height(18.dp))
+                            }
                         }
                     }
                     ActionIcon(VakoIcon.PREVIOUS, "Предыдущий трек", ::previousTrack)
@@ -3905,33 +3911,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    @Composable
-    private fun SquarePlayerDialog() {
-        AlertDialog(onDismissRequest = { showSquarePlayer = false },
-            title = { Text("Квадратный плеер") },
-            text = {
-                Column(Modifier.fillMaxWidth().aspectRatio(1f).vakoPanel(active = true)
-                    .padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween) {
-                    Box(Modifier.weight(1f).aspectRatio(1f), contentAlignment = Alignment.Center) {
-                        cover?.let { art -> Image(art, contentDescription = "Обложка трека",
-                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-                            ?: VakoVector(VakoIcon.MUSIC, null, Modifier.width(48.dp).height(48.dp), MaterialTheme.colorScheme.primary)
-                    }
-                    Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.SemiBold)
-                    Text(currentArtist, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        ActionIcon(VakoIcon.PREVIOUS, "Предыдущий трек", ::previousTrack)
-                        ActionIcon(if (playing) VakoIcon.PAUSE else VakoIcon.PLAY, if (playing) "Пауза" else "Играть", ::togglePlayback,
-                            enabled = prepared || queue.isNotEmpty(), selected = true)
-                        ActionIcon(VakoIcon.NEXT, "Следующий трек", { nextTrack() })
-                    }
-                }
-            }, confirmButton = { TextButton(onClick = { showSquarePlayer = false }) { Text("Закрыть") } })
     }
 
     @Composable
