@@ -45,6 +45,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
@@ -78,6 +80,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -93,10 +98,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -213,6 +221,10 @@ class MainActivity : ComponentActivity() {
     private var themeSurfaceHex by mutableStateOf("#1C2021")
     private var themeTextHex by mutableStateOf("#F0F3F1")
     private var themeAccentHex by mutableStateOf("#8FCF52")
+    private var paletteRole by mutableStateOf<ThemeColorRole?>(null)
+    private var paletteDraftHex by mutableStateOf("")
+    private var paletteHue by mutableStateOf(0f)
+    private var recentThemeColors by mutableStateOf<List<String>>(emptyList())
     private var pendingRenameSong by mutableStateOf<LocalSong?>(null)
     private var pendingRenameFolder by mutableStateOf<FolderNode?>(null)
     private var pendingMoveSong by mutableStateOf<LocalSong?>(null)
@@ -528,9 +540,15 @@ class MainActivity : ComponentActivity() {
         themeSurfaceHex = appPreferences.string("theme_surface", "#1C2021")
         themeTextHex = appPreferences.string("theme_text", "#F0F3F1")
         themeAccentHex = appPreferences.string("theme_accent_hex", "#8FCF52")
+        recentThemeColors = CustomColorPalette.recent(appPreferences.string(CustomColorPalette.RECENT_KEY, ""))
+        settingsPage = savedInstanceState?.getInt("palette_settings_page") ?: settingsPage
+        paletteRole = savedInstanceState?.getString("palette_role")
+            ?.let { name -> ThemeColorRole.entries.firstOrNull { it.name == name } }
+        paletteDraftHex = savedInstanceState?.getString("palette_draft_hex") ?: ""
+        paletteHue = savedInstanceState?.getFloat("palette_hue") ?: 0f
         repeatMode = appPreferences.number("repeat_mode", 0).coerceIn(0, 2)
         shuffle = appPreferences.enabled("shuffle", false)
-        activeTab = if (startTab == 1 && yandexEnabled) 1 else 0
+        activeTab = if (settingsPage == 7) 3 else if (startTab == 1 && yandexEnabled) 1 else 0
         downloadQuality = appPreferences.downloadQuality()
         token = tokenStore.read()
         val audioPrefs = getSharedPreferences("rikko_audio", MODE_PRIVATE)
@@ -563,6 +581,14 @@ class MainActivity : ComponentActivity() {
                 App()
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("palette_settings_page", settingsPage)
+        paletteRole?.let { outState.putString("palette_role", it.name) }
+        outState.putString("palette_draft_hex", paletteDraftHex)
+        outState.putFloat("palette_hue", paletteHue)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onPostResume() {
@@ -3336,6 +3362,7 @@ class MainActivity : ComponentActivity() {
                 appPreferences.setString("theme_accent_hex", themeAccentHex)
             }
             themeCustom = enabled
+            if (!enabled) paletteRole = null
             appPreferences.setEnabled("theme_custom", enabled)
         }
         if (themeCustom) {
@@ -3346,24 +3373,25 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
             }
-            HexColorField("Фон", themeBackgroundHex) {
+            HexColorField(ThemeColorRole.BACKGROUND, themeBackgroundHex, preview.background) {
                 themeBackgroundHex = it; appPreferences.setString("theme_background", it)
             }
-            HexColorField("Панели", themeSurfaceHex) {
+            HexColorField(ThemeColorRole.SURFACE, themeSurfaceHex, preview.surface) {
                 themeSurfaceHex = it; appPreferences.setString("theme_surface", it)
             }
-            HexColorField("Текст", themeTextHex) {
+            HexColorField(ThemeColorRole.TEXT, themeTextHex, preview.text) {
                 themeTextHex = it; appPreferences.setString("theme_text", it)
             }
-            HexColorField("Акцент", themeAccentHex) {
+            HexColorField(ThemeColorRole.ACCENT, themeAccentHex, preview.accent) {
                 themeAccentHex = it; appPreferences.setString("theme_accent_hex", it)
             }
-            Text("Формат: #RRGGBB. Неверный код временно заменяется цветом выбранной основы.",
+            Text("Можно выбрать готовый цвет или ввести точный код #RRGGBB. При слабом контрасте цвет на экране корректируется.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = {
                 themeCustom = false
                 appPreferences.setEnabled("theme_custom", false)
             }) { Text("Сбросить тему") }
+            paletteRole?.let { ColorSwatchPicker(it) }
         }
         Spacer(Modifier.height(12.dp))
         Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(12.dp),
@@ -3378,11 +3406,263 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun HexColorField(label: String, value: String, onChange: (String) -> Unit) {
+    private fun HexColorField(role: ThemeColorRole, value: String, effective: Color, onChange: (String) -> Unit) {
+        val valid = ThemePalette.parseHex(value)
         OutlinedTextField(value = value, onValueChange = { onChange(it.take(7)) },
-            label = { Text(label) }, singleLine = true,
-            isError = ThemePalette.parseHex(value) == null, modifier = Modifier.fillMaxWidth())
+            label = { Text(role.label) }, singleLine = true,
+            isError = valid == null, modifier = Modifier.fillMaxWidth(),
+            trailingIcon = {
+                IconButton(onClick = {
+                    paletteDraftHex = CustomColorPalette.normalize(value) ?: colorHex(effective)
+                    paletteHue = HsvColorPicker.fromHex(paletteDraftHex)?.hue ?: 0f
+                    paletteRole = role
+                }, modifier = Modifier.size(48.dp)
+                    .semantics { contentDescription = "Выбрать цвет: ${role.label}" }) {
+                    Surface(color = valid ?: effective, shape = CircleShape,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.size(26.dp)) {}
+                }
+            })
+        if (valid == null) Text("Введите цвет в формате #RRGGBB; образец показывает цвет на экране.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(8.dp))
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun ColorSwatchPicker(role: ThemeColorRole) {
+        val values = ThemeHexValues(themeBackgroundHex, themeSurfaceHex, themeTextHex, themeAccentHex)
+        val original = ThemePalette.resolve(themeBase, themeAccent, true,
+            values.background, values.surface, values.text, values.accent)
+        val originalEffective = when (role) {
+            ThemeColorRole.BACKGROUND -> original.background
+            ThemeColorRole.SURFACE -> original.surface
+            ThemeColorRole.TEXT -> original.text
+            ThemeColorRole.ACCENT -> original.accent
+        }
+        val normalizedDraft = CustomColorPalette.normalize(paletteDraftHex)
+        val draft = normalizedDraft ?: CustomColorPalette.normalize(values.get(role)) ?: colorHex(originalEffective)
+        val hsv = HsvColorPicker.fromHex(draft) ?: HsvColor(0f, 0f, 0f)
+        val changed = values.with(role, draft)
+        val preview = ThemePalette.resolve(themeBase, themeAccent, true,
+            changed.background, changed.surface, changed.text, changed.accent)
+        val effective = when (role) {
+            ThemeColorRole.BACKGROUND -> preview.background
+            ThemeColorRole.SURFACE -> preview.surface
+            ThemeColorRole.TEXT -> preview.text
+            ThemeColorRole.ACCENT -> preview.accent
+        }
+        val requested = ThemePalette.parseHex(draft)
+        val screenHeight = LocalConfiguration.current.screenHeightDp
+        ModalBottomSheet(onDismissRequest = { paletteRole = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.fillMaxWidth().heightIn(max = (screenHeight * .88f).dp)) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)) {
+                    Text("Цвет: ${role.label}", style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(color = requested ?: effective, shape = CircleShape,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.size(28.dp)) {}
+                        Spacer(Modifier.width(10.dp))
+                        Text(paletteDraftHex, style = MaterialTheme.typography.titleMedium)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    FreeformColorPicker(HsvColor(paletteHue, hsv.saturation, hsv.value)) { next ->
+                        paletteHue = next.hue
+                        paletteDraftHex = HsvColorPicker.toHex(next.hue, next.saturation, next.value)
+                    }
+                    OutlinedTextField(value = paletteDraftHex, onValueChange = { input ->
+                        paletteDraftHex = input.take(7)
+                        HsvColorPicker.fromHex(paletteDraftHex)?.let { parsed ->
+                            if (parsed.saturation > 0f) paletteHue = parsed.hue
+                        }
+                    }, label = { Text("HEX") }, singleLine = true,
+                        isError = normalizedDraft == null, modifier = Modifier.fillMaxWidth())
+                    if (normalizedDraft == null) Text("Введите полный код #RRGGBB или выберите цвет на палитре.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    val red = draft.substring(1, 3).toInt(16)
+                    val green = draft.substring(3, 5).toInt(16)
+                    val blue = draft.substring(5, 7).toInt(16)
+                    Text("RGB  $red, $green, $blue    ·    HSV  ${paletteHue.toInt()}°, ${(hsv.saturation * 100).toInt()}%, ${(hsv.value * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (requested != null && requested != effective) {
+                        Text("Для контрастности на экране будет ${colorHex(effective)}; выбранный HEX сохранится.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Surface(color = MaterialTheme.colorScheme.surface, shape = VakoUi.row) {
+                        Box(Modifier.fillMaxWidth().background(preview.background).padding(10.dp)) {
+                            Column {
+                                Surface(color = preview.surface, shape = VakoUi.row) {
+                                    Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                                        Text("Фон и панель", color = preview.text,
+                                            fontWeight = FontWeight.SemiBold)
+                                        Text("Основной текст", color = preview.text)
+                                        Spacer(Modifier.height(6.dp))
+                                        Surface(color = preview.accent, shape = VakoUi.pill) {
+                                            Text("Кнопка", color = preview.scheme.onPrimary,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (recentThemeColors.isNotEmpty()) {
+                        Text("Недавние", style = MaterialTheme.typography.titleMedium)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                            recentThemeColors.forEach { hex ->
+                                PaletteSample(ColorSample("Недавний", hex), draft == hex) {
+                                    paletteDraftHex = hex
+                                    HsvColorPicker.fromHex(hex)?.let { parsed ->
+                                        if (parsed.saturation > 0f) paletteHue = parsed.hue
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    val groups = listOf("Нейтральные", "Холодные", "Тёплые", "Зелёные")
+                    CustomColorPalette.samples.chunked(8).forEachIndexed { index, group ->
+                        Text(groups[index], style = MaterialTheme.typography.titleMedium)
+                        group.chunked(4).forEach { row ->
+                            Row(Modifier.fillMaxWidth()) {
+                                row.forEach { sample ->
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        PaletteSample(sample, draft == sample.hex) {
+                                            paletteDraftHex = sample.hex
+                                            HsvColorPicker.fromHex(sample.hex)?.let { parsed ->
+                                                if (parsed.saturation > 0f) paletteHue = parsed.hue
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text("Точный оттенок можно выбрать выше или ввести в поле HEX.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+                    horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { paletteRole = null }) { Text("Отмена") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val normalized = normalizedDraft ?: return@Button
+                        when (role) {
+                            ThemeColorRole.BACKGROUND -> themeBackgroundHex = normalized
+                            ThemeColorRole.SURFACE -> themeSurfaceHex = normalized
+                            ThemeColorRole.TEXT -> themeTextHex = normalized
+                            ThemeColorRole.ACCENT -> themeAccentHex = normalized
+                        }
+                        appPreferences.setString(role.preferenceKey, normalized)
+                        recentThemeColors = CustomColorPalette.rememberApplied(recentThemeColors, normalized)
+                        appPreferences.setString(CustomColorPalette.RECENT_KEY,
+                            CustomColorPalette.serialize(recentThemeColors))
+                        paletteRole = null
+                    }, enabled = normalizedDraft != null) { Text("Применить") }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FreeformColorPicker(hsv: HsvColor, onChange: (HsvColor) -> Unit) {
+        val currentHsv by rememberUpdatedState(hsv)
+        val currentOnChange by rememberUpdatedState(onChange)
+        val selected = ThemePalette.parseHex(HsvColorPicker.toHex(hsv.hue, hsv.saturation, hsv.value)) ?: Color.White
+        val hueColor = ThemePalette.parseHex(HsvColorPicker.toHex(hsv.hue, 1f, 1f)) ?: Color.Red
+        Row(Modifier.fillMaxWidth().height(170.dp)) {
+            Box(Modifier.weight(1f).fillMaxHeight().background(selected))
+            Canvas(Modifier.weight(2f).fillMaxHeight().pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun choose(x: Float, y: Float) {
+                        currentOnChange(HsvColor(currentHsv.hue,
+                            (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                            (1f - y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)))
+                    }
+                    choose(down.position.x, down.position.y)
+                    down.consume()
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        choose(change.position.x, change.position.y)
+                        change.consume()
+                    }
+                }
+            }) {
+                drawRect(Brush.horizontalGradient(listOf(Color.White, hueColor)))
+                drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
+                val point = Offset(size.width * hsv.saturation, size.height * (1f - hsv.value))
+                drawCircle(Color.Black, radius = 9.dp.toPx(), center = point,
+                    style = Stroke(width = 3.dp.toPx()))
+                drawCircle(Color.White, radius = 8.dp.toPx(), center = point,
+                    style = Stroke(width = 2.dp.toPx()))
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(48.dp)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun choose(x: Float) {
+                        val inset = 8.dp.toPx()
+                        val fraction = ((x - inset) / (size.width - 2f * inset).coerceAtLeast(1f))
+                            .coerceIn(0f, 1f)
+                        currentOnChange(HsvColor(fraction * 360f, currentHsv.saturation, currentHsv.value))
+                    }
+                    choose(down.position.x)
+                    down.consume()
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        choose(change.position.x)
+                        change.consume()
+                    }
+                }
+            }.semantics { contentDescription = "Оттенок: ${hsv.hue.toInt()} градусов" }) {
+            Canvas(Modifier.fillMaxSize()) {
+                val inset = 8.dp.toPx()
+                val width = (size.width - 2f * inset).coerceAtLeast(1f)
+                val middle = size.height / 2f
+                drawRect(Brush.horizontalGradient(listOf(
+                    Color.Red, Color.Yellow, Color.Green, Color.Cyan,
+                    Color.Blue, Color.Magenta, Color.Red),
+                    startX = inset, endX = size.width - inset),
+                    topLeft = Offset(inset, middle - 6.dp.toPx()),
+                    size = Size(width, 12.dp.toPx()))
+                val marker = Offset(inset + width * (hsv.hue / 360f).coerceIn(0f, 1f), middle)
+                drawCircle(Color.Black, radius = 10.dp.toPx(), center = marker)
+                drawCircle(Color.White, radius = 8.dp.toPx(), center = marker)
+                drawCircle(hueColor, radius = 6.dp.toPx(), center = marker)
+            }
+        }
+    }
+
+    @Composable
+    private fun PaletteSample(sample: ColorSample, isSelected: Boolean, onSelect: () -> Unit) {
+        val color = ThemePalette.parseHex(sample.hex) ?: return
+        Box(Modifier.size(56.dp).clickable(onClick = onSelect)
+            .semantics {
+                contentDescription = "${sample.name}, ${sample.hex}"
+                selected = isSelected
+            }, contentAlignment = Alignment.Center) {
+            Surface(color = color, shape = CircleShape,
+                border = BorderStroke(if (isSelected) 3.dp else 1.dp,
+                    if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline),
+                modifier = Modifier.size(38.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isSelected) VakoVector(VakoIcon.CHECK, null, Modifier.size(22.dp),
+                        if (color.luminance() > .18f) Color.Black else Color.White)
+                }
+            }
+        }
     }
 
     private fun colorHex(color: Color): String = "#%06X".format(color.toArgb() and 0xFFFFFF)
