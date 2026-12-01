@@ -23,6 +23,15 @@ class CompactUiPolicyTest {
         assertEquals(250, CompactPlayerState.seekPosition(.25f, 1000, true))
     }
 
+    @Test fun compactFooterGeometryAndRtlSeek() {
+        assertEquals(60, CompactPlayerState.TOTAL_HEIGHT_DP)
+        assertEquals(0f, CompactPlayerState.fractionAt(-5f, 100f, 6f, false))
+        assertEquals(.5f, CompactPlayerState.fractionAt(50f, 100f, 6f, false))
+        assertEquals(1f, CompactPlayerState.fractionAt(105f, 100f, 6f, false))
+        assertEquals(1f, CompactPlayerState.fractionAt(-5f, 100f, 6f, true))
+        assertEquals(0f, CompactPlayerState.fractionAt(105f, 100f, 6f, true))
+    }
+
     @Test fun navigationDefaultsVisibleAndOnlyDeliberateSwipesChangeIt() {
         assertFalse(NavigationBehavior.shouldAutoHide(false, true, false))
         assertTrue(NavigationBehavior.shouldAutoHide(true, true, false))

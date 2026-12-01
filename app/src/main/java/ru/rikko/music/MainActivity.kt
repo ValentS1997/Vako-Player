@@ -3781,18 +3781,19 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun PlayerBar() {
-        val narrowTextLayout = LocalConfiguration.current.screenWidthDp < 360 &&
-            LocalDensity.current.fontScale >= 1.25f
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+        val fontScale = LocalDensity.current.fontScale
+        val narrowTextLayout = screenWidthDp < 360 && fontScale >= 1.25f
         val progressFraction = CompactPlayerState.progress(currentPositionMs, durationMs)
-        var scrubFraction by remember(queue.getOrNull(queueIndex)) { mutableStateOf<Float?>(null) }
+        val seekTarget = queue.getOrNull(queueIndex)
+        var scrubFraction by remember(seekTarget, queueIndex) { mutableStateOf<Float?>(null) }
         val seekEnabled = prepared && durationMs > 0
         val direction = LocalLayoutDirection.current
-        val seekTarget = queue.getOrNull(queueIndex)
         val seekIndex = queueIndex
         Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxWidth().vakoPanel(active = true)) {
-            Column {
-                Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 3.dp),
+            Column(Modifier.height(CompactPlayerState.TOTAL_HEIGHT_DP.dp)) {
+                Row(Modifier.fillMaxWidth().height(CompactPlayerState.ROW_HEIGHT_DP.dp).padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (!narrowTextLayout) {
                         cover?.let { art ->
@@ -3804,35 +3805,50 @@ class MainActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.width(4.dp))
                     }
-                    Column(Modifier.weight(1f).heightIn(min = 48.dp).combinedClickable(
+                    Column(Modifier.weight(1f).height(48.dp).combinedClickable(
                         onClick = { showNowPlaying = true }, onLongClick = { showSquarePlayer = true })
                         .semantics { contentDescription = "Открыть полный плеер; удержать для квадратного мини-плеера: $currentTitle" },
                         verticalArrangement = Arrangement.Center) {
                         Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                        if (!narrowTextLayout && currentArtist.isNotBlank()) Text(currentArtist, maxLines = 1,
+                        if (!narrowTextLayout && fontScale < 1.3f && currentArtist.isNotBlank()) Text(currentArtist, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (LocalConfiguration.current.screenWidthDp >= 400 && miniSpectrumEnabled && playing &&
-                        visualizer != null && spectrum.isNotEmpty())
-                        MiniSpectrum(Modifier.width(24.dp).height(20.dp))
+                    Box(Modifier.width(if (screenWidthDp >= 400) 78.dp else 42.dp).height(48.dp),
+                        contentAlignment = Alignment.Center) {
+                        val preview = scrubFraction
+                        if (preview != null && durationMs > 0) {
+                            Text(if (screenWidthDp >= 400) {
+                                "${formatTime((preview * durationMs).toInt())} / ${formatTime(durationMs)}"
+                            } else formatTime((preview * durationMs).toInt()),
+                                maxLines = 1, overflow = TextOverflow.Clip,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary)
+                        } else if (screenWidthDp >= 400 && fontScale < 1.5f && miniSpectrumEnabled && playing) {
+                            MiniSpectrum(Modifier.width(28.dp).height(18.dp))
+                        }
+                    }
                     ActionIcon(VakoIcon.PREVIOUS, "Предыдущий трек", ::previousTrack)
                     ActionIcon(if (playing) VakoIcon.PAUSE else VakoIcon.PLAY, if (playing) "Пауза" else "Играть", ::togglePlayback,
                         enabled = prepared || queue.isNotEmpty(), selected = true)
                     ActionIcon(VakoIcon.NEXT, "Следующий трек", { nextTrack() })
                 }
-                if (seekEnabled) Box(Modifier.fillMaxWidth().height(48.dp)
+                Box(Modifier.fillMaxWidth().height(CompactPlayerState.SEEK_HEIGHT_DP.dp)
                     .semantics {
-                        contentDescription = "Перемотка: ${formatTime(((scrubFraction ?: progressFraction) * durationMs).toInt())} из ${formatTime(durationMs)}"
+                        contentDescription = if (seekEnabled)
+                            "Перемотка: ${formatTime(((scrubFraction ?: progressFraction) * durationMs).toInt())} из ${formatTime(durationMs)}"
+                            else "Перемотка недоступна до загрузки трека"
                         progressBarRangeInfo = ProgressBarRangeInfo(scrubFraction ?: progressFraction, 0f..1f)
                         setProgress { target ->
-                            CompactPlayerState.seekPosition(target, durationMs, prepared)?.let { next ->
+                            if (seekIndex != queueIndex || seekTarget != queue.getOrNull(queueIndex)) false
+                            else CompactPlayerState.seekPosition(target, durationMs, prepared)?.let { next ->
                                 playbackService?.seekTo(next)
                                 currentPositionMs = next
                                 true
                             } ?: false
                         }
+                        if (!seekEnabled) disabled()
                     }
                     .pointerInput(seekEnabled, durationMs, seekTarget, direction) {
                         if (!seekEnabled) return@pointerInput
@@ -3840,54 +3856,52 @@ class MainActivity : ComponentActivity() {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val target = seekTarget
                             fun fraction(x: Float): Float {
-                                val raw = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                return if (direction == LayoutDirection.Rtl) 1f - raw else raw
+                                return CompactPlayerState.fractionAt(x, size.width.toFloat(), 6.dp.toPx(),
+                                    direction == LayoutDirection.Rtl)
                             }
                             scrubFraction = fraction(down.position.x)
                             down.consume()
-                            var change = down
-                            while (change.pressed) {
-                                change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.pressed) {
+                            var committed = false
+                            try {
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                    if (change.isConsumed) break
+                                    if (!change.pressed) {
+                                        scrubFraction = fraction(change.position.x)
+                                        committed = true
+                                        change.consume()
+                                        break
+                                    }
                                     scrubFraction = fraction(change.position.x)
                                     change.consume()
                                 }
-                            }
-                            val commit = scrubFraction
-                            scrubFraction = null
-                            if (commit != null && seekIndex == queueIndex && target == queue.getOrNull(queueIndex)) {
-                                CompactPlayerState.seekPosition(commit, durationMs, prepared)?.let { next ->
-                                    playbackService?.seekTo(next)
-                                    currentPositionMs = next
+                                val commit = scrubFraction
+                                if (committed && commit != null && seekIndex == queueIndex && target == queue.getOrNull(queueIndex)) {
+                                    CompactPlayerState.seekPosition(commit, durationMs, prepared)?.let { next ->
+                                        playbackService?.seekTo(next)
+                                        currentPositionMs = next
+                                    }
                                 }
+                            } finally {
+                                scrubFraction = null
                             }
                         }
-                    }, contentAlignment = Alignment.Center) {
+                    }, contentAlignment = Alignment.TopCenter) {
                     val shown = scrubFraction ?: progressFraction
-                    Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatTime((shown * durationMs).toInt()),
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val accent = MaterialTheme.colorScheme.primary
+                    val track = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .32f)
+                    Canvas(Modifier.fillMaxWidth().height(CompactPlayerState.SEEK_HEIGHT_DP.dp)) {
+                        val inset = 6.dp.toPx()
+                        val start = inset
+                        val end = (size.width - inset).coerceAtLeast(start)
+                        val visualFraction = if (direction == LayoutDirection.Rtl) 1f - shown else shown
+                        val markerX = start + (end - start) * visualFraction.coerceIn(0f, 1f)
+                        val y = size.height / 2f
+                        drawLine(track, Offset(start, y), Offset(end, y), strokeWidth = 3.dp.toPx())
+                        drawLine(accent, Offset(if (direction == LayoutDirection.Rtl) end else start, y),
+                            Offset(markerX, y), strokeWidth = 3.dp.toPx())
+                        if (durationMs > 0) drawCircle(accent, radius = 5.dp.toPx(), center = Offset(markerX, y))
                     }
-                    BoxWithConstraints(Modifier.fillMaxWidth().align(Alignment.BottomCenter)
-                        .padding(bottom = 3.dp).height(18.dp)) {
-                        Box(Modifier.fillMaxWidth().height(3.dp).align(Alignment.Center)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .22f))) {
-                            Box(Modifier.fillMaxWidth(shown).height(3.dp)
-                                .background(MaterialTheme.colorScheme.primary))
-                        }
-                        Box(Modifier.align(Alignment.CenterStart)
-                            .offset(x = (maxWidth - 16.dp) * shown)
-                            .size(16.dp)
-                            .background(MaterialTheme.colorScheme.primary, CircleShape))
-                    }
-                } else Box(Modifier.fillMaxWidth().height(3.dp)
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .22f))
-                    .semantics { disabled(); contentDescription = "Перемотка недоступна до загрузки трека" }) {
-                    Box(Modifier.fillMaxWidth(progressFraction).height(3.dp)
-                        .background(MaterialTheme.colorScheme.primary))
                 }
             }
         }
@@ -3923,6 +3937,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun MiniSpectrum(modifier: Modifier = Modifier) {
         val data = spectrum
+        if (visualizer == null || data.isEmpty()) return
         val accent = MaterialTheme.colorScheme.primary
         Canvas(modifier) {
             val bars = 8
@@ -3930,7 +3945,7 @@ class MainActivity : ComponentActivity() {
             for (i in 0 until bars) {
                 val re = data.getOrElse(i * 6) { 0 }.toInt()
                 val im = data.getOrElse(i * 6 + 1) { 0 }.toInt()
-                val magnitude = (sqrt((re * re + im * im).toFloat()) / 180f).coerceIn(.12f, 1f)
+                val magnitude = (sqrt((re * re + im * im).toFloat()) / 180f).coerceIn(0f, 1f)
                 val height = size.height * magnitude
                 drawRect(accent, Offset(i * width, size.height - height), Size(width * .65f, height))
             }
