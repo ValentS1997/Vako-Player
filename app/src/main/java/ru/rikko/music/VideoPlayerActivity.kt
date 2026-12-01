@@ -4,9 +4,11 @@ import android.app.PictureInPictureParams
 import android.app.PendingIntent
 import android.app.RemoteAction
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Rect
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -16,6 +18,7 @@ import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.KeyEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
@@ -29,6 +32,7 @@ import android.widget.EditText
 import android.graphics.drawable.Icon
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import java.lang.ref.WeakReference
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -77,19 +81,14 @@ class VideoPlayerActivity : ComponentActivity() {
     private lateinit var gestureProgress: android.widget.ProgressBar
     private lateinit var gestureOverlay: LinearLayout
     private var gestureMode = 0 // 0: none, 1: brightness, 2: volume, 3: seek
-    private var seekPreview = 0L
-    private var seekStart = 0L
-    private var seekWasPlaying = false
+    private val scrub = VideoScrubState()
+    private var itemGeneration = 0L
+    private var ignoreScrubPauseCallback = false
+    private var touchOnController = false
     private var lastSeekApplied = -1L
     private var lastSeekAt = 0L
     private val seekHandler = Handler(Looper.getMainLooper())
-    private val applySeekPreview = Runnable {
-        if (gestureMode == 3 && seekPreview != lastSeekApplied && ::player.isInitialized) {
-            player.seekTo(seekPreview)
-            lastSeekApplied = seekPreview
-            lastSeekAt = SystemClock.uptimeMillis()
-        }
-    }
+    private var pendingSeekPreview: Runnable? = null
     private var zoom = 1f
     private var panX = 0f
     private var panY = 0f
@@ -181,15 +180,34 @@ class VideoPlayerActivity : ComponentActivity() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePipParams()
             }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                val active = scrub.session ?: return
+                if (!playWhenReady && ignoreScrubPauseCallback) {
+                    ignoreScrubPauseCallback = false
+                    traceSeek("internal_pause", active.id, active.previewMs)
+                    return
+                }
+                scrub.setPlaybackIntent(active.id, playWhenReady)
+                traceSeek("external_intent_$reason", active.id, active.previewMs)
+            }
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    scrub.session?.let { active ->
+                        scrub.setPlaybackIntent(active.id, false)
+                        traceSeek("suppressed_$playbackSuppressionReason", active.id, active.previewMs)
+                    }
+                }
+            }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 updatePipParams()
             }
             override fun onPlayerError(error: PlaybackException) {
+                finishSeekPreview(commit = false, reason = "player_error", restorePlayback = false)
                 Toast.makeText(this@VideoPlayerActivity, "Не удалось воспроизвести видео: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) bookmarkOverlay?.invalidate()
-                if (state == Player.STATE_ENDED) {
+                if (state == Player.STATE_ENDED && scrub.session == null) {
                     preferences.edit().remove(videoUri.toString()).apply()
                     history.record(videoUri.toString(), titleView.text.toString(), 0L)
                     if (playlistIndex >= 0 && playlistIndex < playlistItems.lastIndex) switchVideo(playlistIndex + 1)
@@ -207,7 +225,15 @@ class VideoPlayerActivity : ComponentActivity() {
         gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean { gestureMode = 0; return true }
 
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (gestureMode == 0 && scrub.session == null) {
+                    if (controlsVisible) hideControls.run() else showControls()
+                }
+                return true
+            }
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (gestureMode != 0 || scrub.session != null) return true
                 if (zoom > 1f) {
                     zoom = 1f; panX = 0f; panY = 0f; applyZoom()
                     return true
@@ -216,9 +242,8 @@ class VideoPlayerActivity : ComponentActivity() {
                 when {
                     e.x < width / 3 -> player.seekTo((player.currentPosition - tapSeekSeconds * 1_000L).coerceAtLeast(0))
                     e.x > width * 2 / 3 -> player.seekTo(player.currentPosition + tapSeekSeconds * 1_000L)
-                    else -> if (player.isPlaying) player.pause() else player.play()
+                    else -> if (player.playWhenReady) player.pause() else player.play()
                 }
-                showControls()
                 return true
             }
 
@@ -240,14 +265,15 @@ class VideoPlayerActivity : ComponentActivity() {
                     if (horizontal && player.duration <= 0L) return false
                     gestureMode = if (horizontal) 3
                         else if (e1.x < playerView.width / 2f) 1 else 2
+                    hideControlsForGesture()
                     if (gestureMode == 2 && volumeMode == 1) {
                         systemVolumeAccumulator = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
                     }
-                    seekStart = player.currentPosition
-                    seekPreview = seekStart
                     if (gestureMode == 3) {
-                        seekWasPlaying = player.isPlaying
-                        player.pause()
+                        val session = scrub.begin(itemGeneration, player.currentPosition, player.playWhenReady)
+                        traceSeek("begin", session.id, session.startMs)
+                        ignoreScrubPauseCallback = player.playWhenReady
+                        if (ignoreScrubPauseCallback) player.pause()
                         player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                         lastSeekApplied = -1L
                         lastSeekAt = 0L
@@ -255,17 +281,14 @@ class VideoPlayerActivity : ComponentActivity() {
                 }
                 if (gestureMode == 3) {
                     val duration = player.duration.takeIf { it > 0 } ?: return false
-                    val snapped = VideoSeekSteps.candidate(seekStart, e2.x - e1.x,
+                    val session = scrub.session ?: return false
+                    val snapped = VideoSeekSteps.candidate(session.startMs, e2.x - e1.x,
                         resources.displayMetrics.density, duration)
-                    seekPreview = snapped
+                    scrub.preview(session.id, snapped)
                     val now = SystemClock.uptimeMillis()
-                    if (snapped != lastSeekApplied) {
-                        seekHandler.removeCallbacks(applySeekPreview)
-                        val wait = (150L - (now - lastSeekAt)).coerceAtLeast(0L)
-                        if (wait == 0L) applySeekPreview.run()
-                        else seekHandler.postDelayed(applySeekPreview, wait)
-                    }
-                    val delta = (snapped - seekStart) / 1_000
+                    val wait = (150L - (now - lastSeekAt)).coerceAtLeast(0L)
+                    scheduleSeekPreview(session.id, snapped, wait)
+                    val delta = (snapped - session.startMs) / 1_000
                     val sign = if (delta >= 0) "+" else "−"
                     showLevel("${VideoStore.formatDuration(snapped)} / ${VideoStore.formatDuration(duration)} · $sign${kotlin.math.abs(delta)} с",
                         (snapped * 100 / duration).toInt())
@@ -287,9 +310,20 @@ class VideoPlayerActivity : ComponentActivity() {
                     if (event.actionMasked == MotionEvent.ACTION_UP) showControls()
                     return true
                 }
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    touchOnController = isControllerTarget(event)
+                }
+                if (touchOnController) {
+                    val handled = super.dispatchTouchEvent(event)
+                    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        touchOnController = false
+                        scheduleControlsHide()
+                    }
+                    return handled
+                }
                 if (event.pointerCount > 1 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
                     pinchActive = true
-                    finishSeekPreview(commit = false)
+                    finishSeekPreview(commit = false, reason = "second_pointer")
                     gestureMode = 0
                     gestureOverlay.visibility = View.GONE
                     val x = (0 until event.pointerCount).sumOf { event.getX(it).toDouble() }.toFloat() / event.pointerCount
@@ -306,22 +340,20 @@ class VideoPlayerActivity : ComponentActivity() {
                     this@VideoPlayerActivity.player.setPlaybackSpeed(selectedSpeed)
                 }
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                    finishSeekPreview(commit = event.actionMasked == MotionEvent.ACTION_UP)
                     val consumed = gestureMode != 0 || pinchActive
+                    finishSeekPreview(commit = event.actionMasked == MotionEvent.ACTION_UP,
+                        reason = if (event.actionMasked == MotionEvent.ACTION_UP) "up" else "cancel")
                     gestureMode = 0; pinchActive = false; gestureOverlay.visibility = View.GONE
-                    if (consumed) { scheduleControlsHide(); return true }
-                    if (!controlsVisible && event.actionMasked == MotionEvent.ACTION_UP) {
-                        showControls()
-                        return true
-                    }
-                    scheduleControlsHide()
+                    if (consumed) return true
                 }
-                return if (gestureMode != 0 || pinchActive) true else super.dispatchTouchEvent(event)
+                // Content touches belong to the gesture detector. Passing DOWN to PlayerView
+                // lets its controller reopen before a swipe has been classified.
+                return true
             }
         }.apply {
             this.player = this@VideoPlayerActivity.player
             useController = true
-            // One timer hides Media3 and our playlist buttons in the same frame.
+            controllerAutoShow = false
             controllerShowTimeoutMs = 0
             setShowNextButton(false)
             setShowPreviousButton(false)
@@ -330,11 +362,12 @@ class VideoPlayerActivity : ComponentActivity() {
             subtitleView?.setFractionalTextSize(subtitleTextSize)
         }
         val chrome = VideoChrome(this)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK) }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(8.dp, 0, 8.dp, 0)
+            setBackgroundColor(Color.argb(176, 0, 0, 0))
         }
         fun button(icon: VakoIcon, description: String, action: (View) -> Unit) {
             toolbar.addView(ImageButton(this).apply {
@@ -392,7 +425,6 @@ class VideoPlayerActivity : ComponentActivity() {
         button(VakoIcon.PIP, "Картинка в картинке") {
             enterPip()
         }
-        root.addView(toolbar)
         gestureLevel = TextView(this).apply {
             setTextColor(chrome.text); textSize = 16f; gravity = Gravity.CENTER
             background = chrome.panel(12.dp.toFloat())
@@ -407,7 +439,8 @@ class VideoPlayerActivity : ComponentActivity() {
         videoContainer = FrameLayout(this).apply {
             clipChildren = true
             addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(gestureOverlay, FrameLayout.LayoutParams(260.dp, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            addView(gestureOverlay, FrameLayout.LayoutParams(220.dp, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 64.dp })
         }
         unlockButton = ImageButton(this).apply {
             setImageResource(VakoIcon.UNLOCK.drawable)
@@ -451,10 +484,15 @@ class VideoPlayerActivity : ComponentActivity() {
             if (playlistIndex in 0 until playlistItems.lastIndex) switchVideo(playlistIndex + 1)
         }
         updateNavigationButtons()
-        root.addView(videoContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(videoContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(toolbar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 48.dp, Gravity.TOP))
         setContentView(root)
         chrome.tintMedia3(playerView)
         playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+            if (scrub.session != null || gestureMode != 0) {
+                if (visibility == View.VISIBLE) playerView.hideController()
+                return@ControllerVisibilityListener
+            }
             controlsVisible = visibility == View.VISIBLE
             updateControls()
         })
@@ -475,6 +513,8 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     private fun prepare(position: Long, autoPlay: Boolean = true) {
+        finishSeekPreview(commit = false, reason = "prepare")
+        itemGeneration++
         history.record(videoUri.toString(), titleView.text.toString(), position)
         val builder = MediaItem.Builder().setUri(videoUri)
         subtitleUri?.let { uri ->
@@ -489,7 +529,7 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     private fun switchVideo(index: Int) {
-        finishSeekPreview(commit = false)
+        finishSeekPreview(commit = false, reason = "video_switch")
         savePosition()
         playlistIndex = index
         videoUri = Uri.parse(playlistItems[index])
@@ -539,12 +579,41 @@ class VideoPlayerActivity : ComponentActivity() {
             .map(VideoBookmark::positionMs))
     }
 
+    private fun isControllerTarget(event: MotionEvent): Boolean {
+        if (!controlsVisible) return false
+        val controller = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_controller) ?: return false
+        if (!controller.isShown) return false
+        val x = event.rawX.toInt()
+        val y = event.rawY.toInt()
+        val bounds = Rect()
+        fun containsControl(view: View): Boolean {
+            if (!view.isShown) return false
+            if (view is ViewGroup) {
+                for (index in view.childCount - 1 downTo 0) {
+                    if (containsControl(view.getChildAt(index))) return true
+                }
+            }
+            val isTimeBar = view.id == androidx.media3.ui.R.id.exo_progress
+            val isButton = view !== controller && view.isClickable &&
+                view.width <= 96.dp && view.height <= 96.dp
+            return (isTimeBar || isButton) && view.getGlobalVisibleRect(bounds) && bounds.contains(x, y)
+        }
+        return containsControl(controller)
+    }
+
     private fun showControls() {
-        if (inPip) return
+        if (inPip || gestureMode != 0 || scrub.session != null) return
         controlsVisible = true
         if (controlsLocked) playerView.hideController() else playerView.showController()
         updateControls()
         scheduleControlsHide()
+    }
+
+    private fun hideControlsForGesture() {
+        controlsHandler.removeCallbacks(hideControls)
+        controlsVisible = false
+        updateControls()
+        playerView.hideController()
     }
 
     private fun lockControls() {
@@ -690,7 +759,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private fun handlePipActionInternal(action: String?) {
         when (action) {
             PIP_PREVIOUS -> if (playlistIndex > 0) switchVideo(playlistIndex - 1)
-            PIP_TOGGLE -> if (player.isPlaying) player.pause() else player.play()
+            PIP_TOGGLE -> if (player.playWhenReady) player.pause() else player.play()
             PIP_NEXT -> if (playlistIndex in 0 until playlistItems.lastIndex) switchVideo(playlistIndex + 1)
         }
         updatePipParams()
@@ -703,14 +772,77 @@ class VideoPlayerActivity : ComponentActivity() {
         gestureOverlay.visibility = View.VISIBLE
     }
 
-    private fun finishSeekPreview(commit: Boolean) {
-        if (gestureMode != 3 || !::player.isInitialized) return
-        seekHandler.removeCallbacks(applySeekPreview)
+    private fun scheduleSeekPreview(id: Long, position: Long, delayMs: Long) {
+        pendingSeekPreview?.let(seekHandler::removeCallbacks)
+        pendingSeekPreview = null
+        if (position == lastSeekApplied) return
+        val item = itemGeneration
+        val task = Runnable {
+            pendingSeekPreview = null
+            val active = scrub.session
+            if (active?.id != id || active.itemGeneration != item || active.previewMs != position || !::player.isInitialized) return@Runnable
+            player.seekTo(position)
+            lastSeekApplied = position
+            lastSeekAt = SystemClock.uptimeMillis()
+            traceSeek("preview", id, position)
+        }
+        pendingSeekPreview = task
+        if (delayMs == 0L) task.run() else seekHandler.postDelayed(task, delayMs)
+    }
+
+    private fun finishSeekPreview(commit: Boolean, reason: String = "finish", restorePlayback: Boolean = true) {
+        val active = scrub.session ?: return
+        pendingSeekPreview?.let(seekHandler::removeCallbacks)
+        pendingSeekPreview = null
+        val hadPreview = lastSeekApplied >= 0L
+        val result = scrub.finish(active.id, itemGeneration, commit)
+        ignoreScrubPauseCallback = false
+        gestureMode = 0
+        gestureOverlay.visibility = View.GONE
+        if (!::player.isInitialized) return
         player.setSeekParameters(SeekParameters.EXACT)
-        player.seekTo(if (commit) seekPreview else seekStart)
-        if (seekWasPlaying) player.play() else player.pause()
-        seekWasPlaying = false
+        if (result != null) {
+            if (commit || hadPreview) player.seekTo(result.targetMs)
+            if (restorePlayback) player.playWhenReady = result.wantsPlayback
+            traceSeek("${if (commit) "commit" else "cancel"}_$reason", result.id,
+                result.targetMs, result.wantsPlayback)
+        }
         lastSeekApplied = -1L
+    }
+
+    private fun traceSeek(event: String, id: Long, position: Long, wantsPlayback: Boolean? = null) {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        Log.d("VakoVideoSeek", "id=$id event=$event positionMs=$position " +
+            "intent=${wantsPlayback ?: scrub.session?.wantsPlayback} " +
+            "playWhenReady=${if (::player.isInitialized) player.playWhenReady else false} " +
+            "isPlaying=${if (::player.isInitialized) player.isPlaying else false} " +
+            "state=${if (::player.isInitialized) player.playbackState else -1}")
+    }
+
+    private fun isScrubMediaKey(code: Int): Boolean = code in intArrayOf(
+        KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_STOP)
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val active = scrub.session
+        if (active != null && isScrubMediaKey(keyCode)) {
+            if (event.repeatCount == 0) {
+                val wantsPlayback = when (keyCode) {
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> true
+                    KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> false
+                    else -> !active.wantsPlayback
+                }
+                scrub.setPlaybackIntent(active.id, wantsPlayback)
+                traceSeek("external_key_$keyCode", active.id, active.previewMs, wantsPlayback)
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (scrub.session != null && isScrubMediaKey(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun applyZoom() {
@@ -755,7 +887,7 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        finishSeekPreview(commit = false)
+        finishSeekPreview(commit = false, reason = "activity_pause")
         savePosition()
         if (::player.isInitialized) {
             preferences.edit().putFloat("app_volume", player.volume).apply()
@@ -791,7 +923,7 @@ class VideoPlayerActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
-            finishSeekPreview(commit = false)
+            finishSeekPreview(commit = false, reason = "pip")
             gestureMode = 0
         }
         enteringPip = false
@@ -819,7 +951,9 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        seekHandler.removeCallbacks(applySeekPreview)
+        pendingSeekPreview?.let(seekHandler::removeCallbacks)
+        pendingSeekPreview = null
+        scrub.discard()
         savePosition()
         controlsHandler.removeCallbacks(hideControls)
         if (activePlayer?.get() === this) activePlayer = null
