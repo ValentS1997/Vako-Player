@@ -2670,8 +2670,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AllSongsView() {
         if (localSearchExpanded) {
+            val searchLabel = if (LocalConfiguration.current.screenWidthDp < 360 &&
+                LocalDensity.current.fontScale >= 1.25f) "Поиск" else "Поиск в медиатеке"
             VakoSearchField(localFilter, onValueChange = { localFilter = it; selectedLocalUris = emptySet() },
-                label = "Поиск в медиатеке", modifier = Modifier.fillMaxWidth())
+                label = searchLabel, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
         }
         val filtered = remember(localSongs, localFilter, sortMode, sortDescending) {
