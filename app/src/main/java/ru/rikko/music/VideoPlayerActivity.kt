@@ -38,6 +38,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.media3.common.MediaItem
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -167,6 +168,13 @@ class VideoPlayerActivity : ComponentActivity() {
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
         player = ExoPlayer.Builder(this).build()
+        player.setAudioAttributes(
+            Media3AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            true,
+        )
         player.setSeekParameters(SeekParameters.EXACT)
         showGestureLevels = preferences.getBoolean("show_gesture_levels", true)
         volumeMode = preferences.getInt("volume_mode", 0).coerceIn(0, 1)

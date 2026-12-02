@@ -142,7 +142,6 @@ import android.os.SystemClock
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.RejectedExecutionException
 import java.io.ByteArrayOutputStream
 import kotlin.math.cos
 import kotlin.math.sin
@@ -155,13 +154,10 @@ class MainActivity : ComponentActivity() {
     private val backgroundExecutor = ThreadPoolExecutor(
         3, 3, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(24)
     )
+    private val backgroundRunner = BackgroundTaskRunner(backgroundExecutor)
 
-    private fun backgroundTask(block: () -> Unit) {
-        try {
-            backgroundExecutor.execute {
-                if (!Thread.currentThread().isInterrupted) block()
-            }
-        } catch (_: RejectedExecutionException) {
+    private fun backgroundTask(onRejected: () -> Unit = {}, block: () -> Unit) {
+        if (!backgroundRunner.submit(onRejected, block)) {
             status = "Слишком много фоновых задач. Подождите завершения текущих."
         }
     }
@@ -692,7 +688,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         scanning = true
-        backgroundTask {
+        backgroundTask(onRejected = { scanning = false }) {
             val result = runCatching { libraryStore.songs() }
             postIfActive {
                 scanning = false
@@ -769,7 +765,7 @@ class MainActivity : ComponentActivity() {
         if (token.isBlank()) { status = "Сначала подключите аккаунт в настройках"; activeTab = 3; return }
         busy = true
         status = "Ищем…"
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 val found = MusicRepository.searchTracks(q, token)
                 val foundArtists = MusicRepository.searchArtists(q, token)
@@ -791,7 +787,7 @@ class MainActivity : ComponentActivity() {
         if (selectedArtist.isBlank()) searchResultsBeforeArtist = results
         busy = true
         status = "Открываем: ${artist.name}"
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 val tracks = MusicRepository.artistTracks(artist.id, token)
                 postIfActive {
@@ -813,7 +809,7 @@ class MainActivity : ComponentActivity() {
         if (token.isBlank()) { status = "Сначала подключите аккаунт в настройках"; activeTab = 3; return }
         busy = true
         status = "Открываем подборку…"
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 val tracks = MusicRepository.playlistFromUrl(link, token)
                 postIfActive { playlist = tracks; status = "Открыто треков: ${tracks.size}"; busy = false }
@@ -827,7 +823,7 @@ class MainActivity : ComponentActivity() {
         if (token.isBlank()) { status = "Сначала подключите аккаунт в настройках"; return }
         busy = true
         status = "Загружаем плейлисты…"
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 val items = MusicRepository.ownPlaylists(token)
                 postIfActive { ownPlaylists = items; busy = false; status = "Плейлистов: ${items.size}" }
@@ -844,7 +840,7 @@ class MainActivity : ComponentActivity() {
         renameInput = item.title
         busy = true
         status = "Загружаем ${item.title}…"
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 val tracks = MusicRepository.playlistTracks(item, token)
                 postIfActive { remotePlaylistTracks = tracks; busy = false; status = "Треков: ${tracks.size}" }
@@ -863,7 +859,7 @@ class MainActivity : ComponentActivity() {
         if (autoCollections.any { it.name.equals(name, true) }) { status = "Такое название уже есть"; return }
         autoCollectionBusy = true
         status = "Подбираем музыку…"
-        backgroundTask {
+        backgroundTask(onRejected = { autoCollectionBusy = false }) {
             try {
                 val tracks = recommendedTracks()
                 autoCollectionStore.save(name, tracks)
@@ -889,7 +885,7 @@ class MainActivity : ComponentActivity() {
         if (autoCollectionBusy) return
         autoCollectionBusy = true
         status = "Обновляем подборку…"
-        backgroundTask {
+        backgroundTask(onRejected = { autoCollectionBusy = false }) {
             try {
                 val tracks = recommendedTracks()
                 autoCollectionStore.replace(collection.name, tracks)
@@ -909,7 +905,7 @@ class MainActivity : ComponentActivity() {
         if (autoCollectionBusy || token.isBlank()) return
         autoCollectionBusy = true
         status = "Создаём копию в Яндекс Музыке…"
-        backgroundTask {
+        backgroundTask(onRejected = { autoCollectionBusy = false }) {
             try {
                 val playlist = MusicRepository.createPlaylist(collection.name, collection.tracks, token)
                 postIfActive {
@@ -936,7 +932,7 @@ class MainActivity : ComponentActivity() {
         if (likedLoading) return
         likedLoading = true
         likedProgress = "Загружаем «Мне нравится»…"
-        backgroundTask {
+        backgroundTask(onRejected = { likedLoading = false }) {
             try {
                 val tracks = MusicRepository.likedTracks(token) { done, total ->
                     postIfActive { likedProgress = "Загружаем «Мне нравится»: $done/$total" }
@@ -961,7 +957,7 @@ class MainActivity : ComponentActivity() {
         val name = renameInput.trim()
         if (name.isBlank() || name == item.title) return
         busy = true
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 MusicRepository.renamePlaylist(item, name, token)
                 postIfActive {
@@ -981,7 +977,7 @@ class MainActivity : ComponentActivity() {
         if (busy || token.isBlank()) return
         busy = true
         status = "Удаляем «${item.title}»…"
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 MusicRepository.deletePlaylist(item, token)
                 postIfActive {
@@ -1001,14 +997,21 @@ class MainActivity : ComponentActivity() {
 
     private fun removeOwnTrack(position: Int) {
         val item = selectedRemotePlaylist ?: return
+        if (busy) return
+        val displayed = remotePlaylistTracks.toList()
         busy = true
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
-                MusicRepository.removePlaylistTrack(item, position, token)
+                MusicRepository.removePlaylistTrack(item, position, displayed, token)
                 val tracks = MusicRepository.playlistTracks(item, token)
                 postIfActive { remotePlaylistTracks = tracks; busy = false; status = "Трек удалён из Яндекс Музыки" }
             } catch (e: Exception) {
-                postIfActive { busy = false; status = "Не удалось удалить трек: ${e.message ?: "ошибка"}" }
+                val fresh = runCatching { MusicRepository.playlistTracks(item, token) }.getOrNull()
+                postIfActive {
+                    if (fresh != null) remotePlaylistTracks = fresh
+                    busy = false
+                    status = "Не удалось удалить трек: ${e.message ?: "ошибка"}"
+                }
             }
         }
     }
@@ -1020,7 +1023,7 @@ class MainActivity : ComponentActivity() {
     private fun addOwnTracks(item: MusicRepository.UserPlaylist, tracks: List<Track>) {
         if (tracks.isEmpty()) return
         busy = true
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 MusicRepository.addPlaylistTracks(item, tracks, token)
                 val updated = if (selectedRemotePlaylist?.kind == item.kind) MusicRepository.playlistTracks(item, token) else null
@@ -1239,7 +1242,7 @@ class MainActivity : ComponentActivity() {
         if (busy || bulkDownloading) return
         busy = true
         status = "Загружаем треки «${item.title}»…"
-        backgroundTask {
+        backgroundTask(onRejected = { busy = false }) {
             try {
                 val tracks = MusicRepository.playlistTracks(item, token)
                 postIfActive {
@@ -1260,7 +1263,7 @@ class MainActivity : ComponentActivity() {
         bulkDone = 0
         bulkTotal = tracks.size
         status = "Скачиваем «$title»: 0/${tracks.size}"
-        backgroundTask {
+        backgroundTask(onRejected = { bulkDownloading = false }) {
             var failed = 0
             val downloader = Downloader(this)
             for ((index, track) in tracks.withIndex()) {
@@ -1625,7 +1628,7 @@ class MainActivity : ComponentActivity() {
         downloading = true
         progress = 0f
         status = "Скачиваем: ${track.title}"
-        backgroundTask {
+        backgroundTask(onRejected = { downloading = false }) {
             try {
                 val result = Downloader(this).downloadTrack(
                     track, token, downloadQuality, wantNativeFlac = true, wantLyrics = false
@@ -2667,8 +2670,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AllSongsView() {
         if (localSearchExpanded) {
+            val searchLabel = if (LocalConfiguration.current.screenWidthDp < 360 &&
+                LocalDensity.current.fontScale >= 1.25f) "Поиск" else "Поиск в медиатеке"
             VakoSearchField(localFilter, onValueChange = { localFilter = it; selectedLocalUris = emptySet() },
-                label = "Поиск в медиатеке", modifier = Modifier.fillMaxWidth())
+                label = searchLabel, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
         }
         val filtered = remember(localSongs, localFilter, sortMode, sortDescending) {
@@ -4203,7 +4208,9 @@ class MainActivity : ComponentActivity() {
             if (source != null) DropdownMenuItem(text = { Text("Убрать из «${source.title}»") }, onClick = {
                 open = false
                 val index = remotePlaylistTracks.indexOfFirst { trackKey(it) == trackKey(track) }
-                if (selectedRemotePlaylist?.kind == source.kind && index >= 0) removeOwnTrack(index)
+                if (selectedRemotePlaylist?.kind == source.kind && index >= 0 &&
+                    remotePlaylistTracks.count { trackKey(it) == trackKey(track) } == 1) removeOwnTrack(index)
+                else if (index >= 0) status = "Для повтора трека выберите конкретную строку в плейлисте"
                 else status = "Откройте плейлист для удаления трека"
             }, enabled = !busy)
         }
