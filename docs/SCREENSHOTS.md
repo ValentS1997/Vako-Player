@@ -1,39 +1,33 @@
-# Экраны Vako Player 0.0.2
+# Галерея Vako Player 0.0.4
 
-Снимки сделаны на Android-смартфоне с установленной тестовой сборкой 0.0.2. Названия треков, видео и плейлистов принадлежат медиатеке пользователя.
+Снимки сделаны на Android 1 декабря 2026 года во время проверки интерфейса 0.0.4. Это экраны пользовательской медиатеки; названия треков, плейлистов и видео приведены как примеры. Снимки шторки с названием сети и устаревшего экрана настроек в галерею не включены. [Галерея 0.0.2](screenshots/archive-0.0.2/) сохранена отдельно.
 
-## Локальная медиатека
+## Локальная музыка
 
-| Все треки | Плейлисты | Накопители |
+| Все треки | Папки и подпапки | Треки в папке |
 | :---: | :---: | :---: |
-| <img src="screenshots/library.png" alt="Список локальных треков" width="220"> | <img src="screenshots/local-playlists.png" alt="Локальные плейлисты" width="220"> | <img src="screenshots/folders.png" alt="Память телефона и карта памяти" width="220"> |
+| <img src="screenshots/local-library.png" alt="Компактный список локальных треков и мини-плеер" width="220"> | <img src="screenshots/local-folders.png" alt="Список папок локальной музыки" width="220"> | <img src="screenshots/local-folder-tracks.png" alt="Треки внутри выбранной папки" width="220"> |
 
 ## Воспроизведение
 
-| Обложка | Визуализация «Зеркало» | Визуализация «Искры» |
-| :---: | :---: | :---: |
-| <img src="screenshots/now-playing.png" alt="Полноэкранный плеер с обложкой" width="220"> | <img src="screenshots/visualizer.png" alt="Аудиовизуализация Зеркало" width="220"> | <img src="screenshots/visualizer-sparks.png" alt="Аудиовизуализация Искры" width="220"> |
-
-| Мини-плеер с прогрессом |
-| :---: |
-| <img src="screenshots/mini-player.png" alt="Мини-плеер с перемоткой" width="220"> |
+| Мини-плеер | Визуализация |
+| :---: | :---: |
+| <img src="screenshots/audio-mini-player.png" alt="Мини-плеер с прогрессом и компактным спектром" width="220"> | <img src="screenshots/audio-visualizer.png" alt="Полноэкранный плеер с визуализацией" width="220"> |
 
 ## Яндекс Музыка
 
-| Мои плейлисты | Поисковый запрос | Результаты поиска | Автоподборки |
-| :---: | :---: | :---: | :---: |
-| <img src="screenshots/yandex-playlists.png" alt="Свои плейлисты и Мне нравится" width="190"> | <img src="screenshots/yandex-search-input.png" alt="Поиск в Яндекс Музыке" width="190"> | <img src="screenshots/yandex-search.png" alt="Результаты поиска исполнителей" width="190"> | <img src="screenshots/yandex-collections.png" alt="Локальные автоподборки" width="190"> |
+| Мои плейлисты | Треки плейлиста | Автоподборка |
+| :---: | :---: | :---: |
+| <img src="screenshots/yandex-playlists.png" alt="Список пользовательских плейлистов Яндекс Музыки" width="220"> | <img src="screenshots/yandex-playlist-tracks.png" alt="Треки выбранного плейлиста и действия с ними" width="220"> | <img src="screenshots/yandex-autocollection.png" alt="Треки локальной автоподборки" width="220"> |
 
 ## Видео
 
-| Видеоплеер |
-| :---: |
-| <img src="screenshots/video-player.png" alt="Видеоплеер с переходом к соседним видео" width="220"> |
-
-## Темы
-
-| Тёмная тема | Светлая тема | Серая тема |
+| Папка с видео | Видеоплейлисты | Закладки |
 | :---: | :---: | :---: |
-| <img src="screenshots/theme.png" alt="Настройка цветов тёмной темы" width="220"> | <img src="screenshots/theme-light.png" alt="Светлая тема с красным акцентом" width="220"> | <img src="screenshots/theme-gray.png" alt="Серая тема с голубым акцентом" width="220"> |
+| <img src="screenshots/video-folders-grid.png" alt="Сетка видео в папке" width="220"> | <img src="screenshots/video-playlists.png" alt="Раздел видеоплейлистов" width="220"> | <img src="screenshots/video-bookmarks.png" alt="Раздел закладок на фрагменты видео" width="220"> |
+
+Видеоплеер в горизонтальной ориентации:
+
+<img src="screenshots/video-player.png" alt="Видеоплеер с управлением воспроизведением и перемоткой" width="720">
 
 [Вернуться к описанию проекта](../README.md).

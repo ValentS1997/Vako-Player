@@ -10,9 +10,9 @@
 
 | Медиатека | Яндекс Музыка | Видео | Плеер |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/library.png" alt="Общий список локальных треков" width="190"> | <img src="docs/screenshots/yandex-playlists.png" alt="Плейлисты Яндекс Музыки и Мне нравится" width="190"> | <img src="docs/screenshots/video-player.png" alt="Просмотр видео" width="190"> | <img src="docs/screenshots/now-playing.png" alt="Полноэкранный аудиоплеер с обложкой" width="190"> |
+| <img src="docs/screenshots/local-library.png" alt="Общий список локальных треков" width="190"> | <img src="docs/screenshots/yandex-playlists.png" alt="Плейлисты Яндекс Музыки" width="190"> | <img src="docs/screenshots/video-folders-grid.png" alt="Сетка локальных видео" width="190"> | <img src="docs/screenshots/audio-visualizer.png" alt="Полноэкранный аудиоплеер с визуализацией" width="190"> |
 
-[Галерея из 15 экранов](docs/SCREENSHOTS.md) показывает папки, плейлисты, поиск, автоподборки, видео, настройки цветов и визуализации. На снимках — реальные пользовательские медиатеки; названия композиций и плейлистов приведены только как примеры.
+[Галерея из 12 экранов версии 0.0.4](docs/SCREENSHOTS.md) показывает локальные папки, воспроизведение, плейлисты Яндекс Музыки, автоподборки и видео. На снимках — реальные пользовательские медиатеки; названия композиций и плейлистов приведены только как примеры.
 
 ## Что можно делать
 
