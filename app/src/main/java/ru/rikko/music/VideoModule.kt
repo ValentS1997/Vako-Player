@@ -12,6 +12,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
@@ -30,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.CircleShape
@@ -68,6 +74,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -342,9 +349,26 @@ object VideoModule {
         val continueEntry = scopedHistory.firstOrNull { videoByUri.containsKey(it.uri) }
         val continueQueue = continueEntry?.let { entry ->
             val video = videoByUri.getValue(entry.uri)
-            if (tab == 2 && selectedPlaylist != null) visibleVideos
+            if (tab != 3 && tab != 5 && visibleVideos.any { it.uri.toString() == entry.uri }) visibleVideos
             else sorted(videos.filter { it.volume == video.volume && it.path == video.path })
         }.orEmpty()
+        val videoListState = remember(tab, selectedVolume, folder, selectedPlaylist) { LazyListState() }
+        var continueButtonVisible by remember(tab, selectedVolume, folder, selectedPlaylist) { mutableStateOf(true) }
+        LaunchedEffect(videoListState) {
+            var previousIndex = videoListState.firstVisibleItemIndex
+            var previousOffset = videoListState.firstVisibleItemScrollOffset
+            snapshotFlow { Triple(videoListState.firstVisibleItemIndex,
+                videoListState.firstVisibleItemScrollOffset, videoListState.isScrollInProgress) }
+                .collect { (index, offset, scrolling) ->
+                    if (scrolling) {
+                        val delta = (index - previousIndex) * 1000 + offset - previousOffset
+                        if (delta > 2) continueButtonVisible = false
+                        else if (delta < -2) continueButtonVisible = true
+                    }
+                    previousIndex = index
+                    previousOffset = offset
+                }
+        }
         val selectedFolderVideos = folders.flatMap { name ->
             val ref = VideoFolderRef(selectedVolume ?: name, if (selectedVolume == null) "" else (folder + name).trim('/'))
             if (ref in selectedFolders) sorted(folderVideos(ref.volume, ref.path)) else emptyList()
@@ -506,7 +530,8 @@ object VideoModule {
             val videoGroups = remember(visibleVideos, viewMode, videoColumns) {
                 if (viewMode == 0) visibleVideos.map(::listOf) else visibleVideos.chunked(videoColumns)
             }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 80.dp)) {
+            LazyColumn(Modifier.weight(1f), state = videoListState,
+                contentPadding = PaddingValues(bottom = 80.dp)) {
                 if (tab == 5) {
                     items(bookmarks, key = { "${it.uri}:${it.positionMs}" }) { mark ->
                         VideoRow(mark.label.ifBlank { mark.title }, "${mark.title} · ${VideoStore.formatDuration(mark.positionMs)}",
@@ -595,11 +620,16 @@ object VideoModule {
                 }
             }
         }
-        if (continueEntry != null) {
+        AnimatedVisibility(
+            visible = continueEntry != null && continueButtonVisible && selectedUris.isEmpty() &&
+                selectedFolders.isEmpty() && selectedPlaylists.isEmpty(),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            enter = fadeIn(animationSpec = tween(300)),
+            exit = fadeOut(animationSpec = tween(300)),
+        ) {
             FloatingActionButton(
-                onClick = { openRecent(continueEntry, continueQueue) },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
-                    .semantics { contentDescription = "Продолжить последнее видео" },
+                onClick = { continueEntry?.let { openRecent(it, continueQueue) } },
+                modifier = Modifier.semantics { contentDescription = "Продолжить последнее видео" },
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
