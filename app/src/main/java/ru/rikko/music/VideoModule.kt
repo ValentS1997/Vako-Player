@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class VideoDestination(val mode: String, val videos: List<LocalVideo>, val folderVolume: String? = null, val folderPath: String? = null)
+private data class VideoFolderRef(val volume: String, val path: String)
 
 object VideoModule {
     @Composable
@@ -94,6 +95,8 @@ object VideoModule {
         var bookmarks by remember { mutableStateOf(marks.bookmarks()) }
         var selectedPlaylist by remember { mutableStateOf<String?>(null) }
         var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var selectedFolders by remember { mutableStateOf<Set<VideoFolderRef>>(emptySet()) }
+        var selectedPlaylists by remember { mutableStateOf<Set<String>>(emptySet()) }
         var sort by remember { mutableStateOf(1) }
         var sortMenu by remember { mutableStateOf(false) }
         var actionsMenu by remember { mutableStateOf(false) }
@@ -214,7 +217,7 @@ object VideoModule {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             })
         }
-        fun openRecent(entry: VideoHistoryEntry) {
+        fun openRecent(entry: VideoHistoryEntry, queue: List<LocalVideo>) {
             val video = videos.firstOrNull { it.uri.toString() == entry.uri }
             if (video == null) {
                 error = "Видео недоступно или удалено. Выберите другое видео."
@@ -226,8 +229,7 @@ object VideoModule {
                 putExtra(VideoPlayerActivity.EXTRA_TITLE, video.name)
                 putExtra(VideoPlayerActivity.EXTRA_DURATION, video.durationMs)
                 putExtra(VideoPlayerActivity.EXTRA_START_POSITION, entry.positionMs)
-                val recentQueue = history.mapNotNull { item -> videos.firstOrNull { it.uri.toString() == item.uri } }
-                putStringArrayListExtra(VideoPlayerActivity.EXTRA_QUEUE, ArrayList(recentQueue.map { it.uri.toString() }))
+                putStringArrayListExtra(VideoPlayerActivity.EXTRA_QUEUE, ArrayList(queue.map { it.uri.toString() }))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             })
         }
@@ -284,11 +286,14 @@ object VideoModule {
             } catch (exception: Exception) { error = exception.localizedMessage ?: "Неверная папка" }
         }
         fun folderVideos(volume: String, path: String): List<LocalVideo> =
-            videos.filter { it.volume == volume && (it.path == path || it.path.startsWith("$path/")) }
+            videos.filter { it.volume == volume && (path.isEmpty() || it.path == path || it.path.startsWith("$path/")) }
 
-        BackHandler(enabled = (tab == 0 && selectedVolume != null) || (tab == 2 && selectedPlaylist != null) || selectedUris.isNotEmpty()) {
+        BackHandler(enabled = (tab == 0 && selectedVolume != null) || (tab == 2 && selectedPlaylist != null) ||
+            selectedUris.isNotEmpty() || selectedFolders.isNotEmpty() || selectedPlaylists.isNotEmpty()) {
             when {
                 selectedUris.isNotEmpty() -> selectedUris = emptySet()
+                selectedFolders.isNotEmpty() -> selectedFolders = emptySet()
+                selectedPlaylists.isNotEmpty() -> selectedPlaylists = emptySet()
                 tab == 2 -> selectedPlaylist = null
                 folder.isNotEmpty() -> folder = folder.trimEnd('/').substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
                 else -> selectedVolume = null
@@ -323,6 +328,27 @@ object VideoModule {
         val folders = if (tab != 0) emptyList() else if (selectedVolume == null) videos.map { it.volume }.distinct().sorted()
             else videos.asSequence().filter { it.volume == selectedVolume && it.path.startsWith(folder) }
                 .mapNotNull { it.path.removePrefix(folder).substringBefore('/').takeIf(String::isNotEmpty) }.distinct().sorted().toList()
+        val scopedHistory = when {
+            tab == 0 && selectedVolume != null -> history.filter { entry ->
+                videoByUri[entry.uri]?.let { it.volume == selectedVolume && it.path == folder.trimEnd('/') } == true
+            }
+            tab == 2 && selectedPlaylist != null -> history.filter { entry ->
+                playlistList.firstOrNull { it.name == selectedPlaylist }?.items?.contains(entry.uri) == true
+            }
+            else -> history
+        }
+        val continueEntry = scopedHistory.firstOrNull { videoByUri.containsKey(it.uri) }
+        val continueQueue = continueEntry?.let { entry ->
+            val video = videoByUri.getValue(entry.uri)
+            if (tab == 2 && selectedPlaylist != null) visibleVideos
+            else sorted(videos.filter { it.volume == video.volume && it.path == video.path })
+        }.orEmpty()
+        val selectedFolderVideos = folders.flatMap { name ->
+            val ref = VideoFolderRef(selectedVolume ?: name, if (selectedVolume == null) "" else (folder + name).trim('/'))
+            if (ref in selectedFolders) sorted(folderVideos(ref.volume, ref.path)) else emptyList()
+        }.distinctBy { it.uri }
+        val selectedPlaylistVideos = playlistList.filter { it.name in selectedPlaylists }
+            .flatMap { it.items.mapNotNull(videoByUri::get) }.distinctBy { it.uri }
 
         Column(Modifier.fillMaxSize()) {
             VakoSectionHeader(if (allowed) "${videos.size} файлов" else "Видеотека") {
@@ -390,7 +416,7 @@ object VideoModule {
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("Папки", "Все", "Плейлисты", "Недавние", "Избранное", "Закладки").forEachIndexed { index, label ->
-                    VakoChip(label, tab == index) { tab = index; selectedUris = emptySet() }
+                    VakoChip(label, tab == index) { tab = index; selectedUris = emptySet(); selectedFolders = emptySet(); selectedPlaylists = emptySet() }
                 }
             }
             if (selectedUris.isNotEmpty()) {
@@ -401,6 +427,17 @@ object VideoModule {
                     TextButton(onClick = { target = VideoDestination("move", selectedVideos) }) { Text("Перенести") }
                     TextButton(onClick = { target = VideoDestination("copy", selectedVideos) }) { Text("Копировать") }
                     TextButton(onClick = { delete(selectedVideos) }) { Text("Удалить") }
+                }
+            }
+            val selectionQueue = if (tab == 0) selectedFolderVideos else selectedPlaylistVideos
+            if (selectedFolders.isNotEmpty() || selectedPlaylists.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    TextButton(onClick = { selectedFolders = emptySet(); selectedPlaylists = emptySet() }) {
+                        Text("Выбрано ${if (tab == 0) selectedFolders.size else selectedPlaylists.size} ×")
+                    }
+                    TextButton(onClick = { selectionQueue.firstOrNull()?.let { open(it, queue = selectionQueue) } },
+                        enabled = selectionQueue.isNotEmpty()) { Text("Воспроизвести") }
                 }
             }
             var showVideoPath by remember(folder, selectedVolume) { mutableStateOf(false) }
@@ -466,18 +503,12 @@ object VideoModule {
                 if (viewMode == 0) visibleVideos.map(::listOf) else visibleVideos.chunked(videoColumns)
             }
             LazyColumn(Modifier.weight(1f)) {
-                if (history.isNotEmpty()) item(key = "continue") {
-                    val last = history.first()
-                    Button(onClick = { openRecent(last) },
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), shape = VakoUi.row) {
-                        VakoVector(VakoIcon.PLAY, null, Modifier.width(24.dp).height(24.dp),
-                            MaterialTheme.colorScheme.onPrimary)
-                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                            Text("Продолжить последнее видео", maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                            Text("${last.title}${if (last.positionMs > 0) " · ${VideoStore.formatDuration(last.positionMs)}" else ""}",
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodySmall)
+                if (continueEntry != null) item(key = "continue") {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.End) {
+                        OutlinedButton(onClick = { openRecent(continueEntry, continueQueue) }, shape = VakoUi.row) {
+                            VakoVector(VakoIcon.PLAY, null, Modifier.width(24.dp).height(24.dp),
+                                MaterialTheme.colorScheme.primary)
+                            Text("Продолжить", modifier = Modifier.padding(start = 8.dp), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -491,7 +522,12 @@ object VideoModule {
                     }
                 } else if (tab == 2 && selectedPlaylist == null) {
                     items(playlistList, key = { it.name }) { playlist ->
-                        VideoRow(playlist.name, "${playlist.items.size} видео", onClick = { selectedPlaylist = playlist.name },
+                        VideoRow(playlist.name, "${playlist.items.size} видео",
+                            checked = playlist.name in selectedPlaylists,
+                            onClick = { if (selectedPlaylists.isNotEmpty()) selectedPlaylists =
+                                if (playlist.name in selectedPlaylists) selectedPlaylists - playlist.name else selectedPlaylists + playlist.name
+                                else selectedPlaylist = playlist.name },
+                            onLongClick = { selectedPlaylists = selectedPlaylists + playlist.name },
                             menu = listOf(
                                 "Переименовать" to { inputKind = "rename_playlist"; inputText = playlist.name; selectedPlaylist = playlist.name },
                                 "Удалить плейлист" to { pendingPlaylistDelete = playlist.name }
@@ -503,7 +539,14 @@ object VideoModule {
                         val path = if (volume == null) "" else (folder + name).trim('/')
                         VideoRow("▣  ${if (volume == null) volumeTitle(name) else name}",
                             if (volume == null) "Накопитель" else "Папка · ${folderVideos(volume, path).size} видео",
-                            onClick = { if (volume == null) selectedVolume = name else folder += "$name/" },
+                            checked = VideoFolderRef(volume ?: name, path) in selectedFolders,
+                            onClick = {
+                                val ref = VideoFolderRef(volume ?: name, path)
+                                if (selectedFolders.isNotEmpty()) selectedFolders =
+                                    if (ref in selectedFolders) selectedFolders - ref else selectedFolders + ref
+                                else if (volume == null) selectedVolume = name else folder += "$name/"
+                            },
+                            onLongClick = { selectedFolders = selectedFolders + VideoFolderRef(volume ?: name, path) },
                             menu = if (volume == null) emptyList() else listOf(
                                 "Плейлист из папки" to { inputKind = "folder_playlist"; inputText = name; inputFolder = path },
                                 "Переименовать видео в папке" to { inputKind = "rename_folder"; inputText = name; inputFolder = path },
@@ -528,7 +571,7 @@ object VideoModule {
                             thumbnailVersion = "${video.sizeBytes}:${video.modifiedSeconds}",
                             modifier = if (viewMode == 0) Modifier.fillMaxWidth() else Modifier.weight(1f),
                             checked = uri in selectedUris,
-                            onClick = { if (selectedUris.isNotEmpty()) selectedUris = if (uri in selectedUris) selectedUris - uri else selectedUris + uri else if (tab == 3) openRecent(history.first { it.uri == uri }) else open(video, selectedPlaylist, visibleVideos) },
+                            onClick = { if (selectedUris.isNotEmpty()) selectedUris = if (uri in selectedUris) selectedUris - uri else selectedUris + uri else if (tab == 3) openRecent(history.first { it.uri == uri }, sorted(videos.filter { it.volume == video.volume && it.path == video.path })) else open(video, selectedPlaylist, visibleVideos) },
                             onLongClick = { selectedUris = selectedUris + uri },
                             menu = buildList {
                                 add("Выбрать" to { selectedUris = selectedUris + uri })

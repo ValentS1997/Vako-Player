@@ -312,7 +312,10 @@ class MainActivity : ComponentActivity() {
     private var showQueue by mutableStateOf(false)
     private var showSound by mutableStateOf(false)
     private var selectedLocalUris by mutableStateOf<Set<String>>(emptySet())
+    private var selectedLocalFolders by mutableStateOf<Set<String>>(emptySet())
+    private var selectedLocalPlaylists by mutableStateOf<Set<String>>(emptySet())
     private var selectedRemoteTracks by mutableStateOf<List<Track>>(emptyList())
+    private var selectedRemotePlaylists by mutableStateOf<Set<String>>(emptySet())
     private var playlistPickerTracks by mutableStateOf<List<Track>>(emptyList())
     private var localPlaylistPickerSongs by mutableStateOf<List<LocalSong>>(emptyList())
     private var playlistSearch by mutableStateOf("")
@@ -846,6 +849,31 @@ class MainActivity : ComponentActivity() {
                 postIfActive { remotePlaylistTracks = tracks; busy = false; status = "Треков: ${tracks.size}" }
             } catch (e: Exception) {
                 postIfActive { busy = false; status = "Не удалось открыть плейлист: ${e.message ?: "ошибка"}" }
+            }
+        }
+    }
+
+    private fun playSelectedRemotePlaylists() {
+        if (busy || token.isBlank()) return
+        val chosen = ownPlaylists.filter { it.kind in selectedRemotePlaylists }
+        if (chosen.isEmpty()) return
+        busy = true
+        status = "Собираем очередь из ${chosen.size} плейлистов…"
+        backgroundTask(onRejected = { busy = false }) {
+            try {
+                val tracks = chosen.flatMap { MusicRepository.playlistTracks(it, token) }
+                    .distinctBy(::trackKey)
+                postIfActive {
+                    busy = false
+                    selectedRemotePlaylists = emptySet()
+                    if (tracks.isEmpty()) status = "В выбранных плейлистах нет доступных треков"
+                    else {
+                        playRemote(tracks.first(), tracks)
+                        status = "Очередь: ${tracks.size} треков из ${chosen.size} плейлистов"
+                    }
+                }
+            } catch (e: Exception) {
+                postIfActive { busy = false; status = "Не удалось собрать плейлисты: ${e.message ?: "ошибка"}" }
             }
         }
     }
@@ -1963,6 +1991,9 @@ class MainActivity : ComponentActivity() {
             showQueue || showSound -> { showQueue = false; showSound = false }
             activeTab == 3 && settingsPage != 0 -> settingsPage = if (settingsPage == 7) 4 else 0
             selectedLocalUris.isNotEmpty() -> selectedLocalUris = emptySet()
+            selectedLocalFolders.isNotEmpty() -> selectedLocalFolders = emptySet()
+            selectedLocalPlaylists.isNotEmpty() -> selectedLocalPlaylists = emptySet()
+            selectedRemotePlaylists.isNotEmpty() -> selectedRemotePlaylists = emptySet()
             selectedRemoteTracks.isNotEmpty() -> selectedRemoteTracks = emptyList()
             activeTab == 0 && libraryView == 2 && selectedFolder.isNotEmpty() -> {
                 selectedFolder = selectedFolder.substringBeforeLast('/', "")
@@ -2374,6 +2405,15 @@ class MainActivity : ComponentActivity() {
                 ActionIcon(VakoIcon.REFRESH, "Обновить плейлисты Яндекс Музыки", ::loadOwnPlaylists, enabled = !busy)
             }
             StatusLine()
+            if (selectedRemotePlaylists.isNotEmpty()) Row(Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { selectedRemotePlaylists = emptySet() }) {
+                    Text("Выбрано ${selectedRemotePlaylists.size} ×")
+                }
+                TextButton(onClick = ::playSelectedRemotePlaylists, enabled = !busy) {
+                    Text("Воспроизвести")
+                }
+            }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item(key = "liked") {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).vakoPanel(shape = VakoUi.row)
@@ -2392,8 +2432,13 @@ class MainActivity : ComponentActivity() {
                 items(ownPlaylists, key = { it.kind }) { listItem ->
                     var menuOpen by remember(listItem.owner, listItem.kind) { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).heightIn(min = 56.dp)
-                        .vakoPanel(shape = VakoUi.row)
-                        .combinedClickable(onClick = { openOwnPlaylist(listItem) }, onLongClick = { menuOpen = true })
+                        .vakoPanel(active = listItem.kind in selectedRemotePlaylists, shape = VakoUi.row)
+                        .combinedClickable(onClick = {
+                            if (selectedRemotePlaylists.isNotEmpty()) selectedRemotePlaylists =
+                                if (listItem.kind in selectedRemotePlaylists) selectedRemotePlaylists - listItem.kind
+                                else selectedRemotePlaylists + listItem.kind
+                            else openOwnPlaylist(listItem)
+                        }, onLongClick = { selectedRemotePlaylists = selectedRemotePlaylists + listItem.kind })
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -2599,7 +2644,7 @@ class MainActivity : ComponentActivity() {
                 (if (favoritesEnabled) listOf(7 to "Избранное") else emptyList())).forEach { (index, label) ->
                 VakoChip(label, libraryView == index, onClick = {
                     libraryView = index; selectedPlaylist = ""; selectedBrowseGroup = ""
-                    selectedLocalUris = emptySet(); browseSearch = ""
+                    selectedLocalUris = emptySet(); selectedLocalFolders = emptySet(); selectedLocalPlaylists = emptySet(); browseSearch = ""
                     if (index == 8) refreshMostPlayed()
                 })
             }
@@ -2718,6 +2763,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun PlaylistsView() {
         val revision = libraryRevision
@@ -2747,11 +2793,33 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (playlistNames.isEmpty()) Text("Плейлистов пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (selectedLocalPlaylists.isNotEmpty()) {
+                val byUri = localSongs.associateBy { it.uri.toString() }
+                val songs = playlistNames.filter { it in selectedLocalPlaylists }
+                    .flatMap { libraryStore.playlistUris(it).mapNotNull(byUri::get) }
+                    .distinctBy { it.uri }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    TextButton(onClick = { selectedLocalPlaylists = emptySet() }) { Text("Выбрано ${selectedLocalPlaylists.size} ×") }
+                    TextButton(onClick = {
+                        songs.firstOrNull()?.let { playLocal(it, songs) }
+                        selectedLocalPlaylists = emptySet()
+                    }, enabled = songs.isNotEmpty()) { Text("Воспроизвести") }
+                    TextButton(onClick = {
+                        appendToQueue(songs.map(QueueItem::Local), false)
+                        selectedLocalPlaylists = emptySet()
+                    }, enabled = songs.isNotEmpty()) { Text("В очередь") }
+                }
+            }
             LazyColumn {
                 items(playlistNames) { name ->
                     Column {
                         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                            .clickable { selectedPlaylist = name; localRenameInput = name; selectedLocalUris = emptySet() }
+                            .background(if (name in selectedLocalPlaylists) MaterialTheme.colorScheme.primary.copy(alpha = .14f) else Color.Transparent)
+                            .combinedClickable(onClick = {
+                                if (selectedLocalPlaylists.isNotEmpty()) selectedLocalPlaylists =
+                                    if (name in selectedLocalPlaylists) selectedLocalPlaylists - name else selectedLocalPlaylists + name
+                                else { selectedPlaylist = name; localRenameInput = name; selectedLocalUris = emptySet() }
+                            }, onLongClick = { selectedLocalPlaylists = selectedLocalPlaylists + name })
                             .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             VakoVector(VakoIcon.CHEVRON, null, Modifier.width(20.dp).height(20.dp), MaterialTheme.colorScheme.primary)
@@ -2817,6 +2885,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun FoldersView() {
         val root = remember(localSongs) { buildFolderTree(localSongs) }
@@ -2888,6 +2957,21 @@ class MainActivity : ComponentActivity() {
             if (sortDescending) compareByDescending<FolderNode, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
             else compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }
         )
+        if (selectedLocalFolders.isNotEmpty()) {
+            val songs = childFolders.filter { it.key in selectedLocalFolders }
+                .flatMap { sortedSongs(it.allSongs()) }.distinctBy { it.uri }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                TextButton(onClick = { selectedLocalFolders = emptySet() }) { Text("Выбрано ${selectedLocalFolders.size} ×") }
+                TextButton(onClick = {
+                    songs.firstOrNull()?.let { playLocal(it, songs) }
+                    selectedLocalFolders = emptySet()
+                }, enabled = songs.isNotEmpty()) { Text("Воспроизвести") }
+                TextButton(onClick = {
+                    appendToQueue(songs.map(QueueItem::Local), false)
+                    selectedLocalFolders = emptySet()
+                }, enabled = songs.isNotEmpty()) { Text("В очередь") }
+            }
+        }
         val visibleSongs = remember(node, includeSubfolders, sortMode, sortDescending) {
             sortedSongs(if (atRoot) emptyList() else if (includeSubfolders) node.allSongs() else node.songs.toList())
         }
@@ -2898,12 +2982,18 @@ class MainActivity : ComponentActivity() {
                 items(childFolders, key = { "folder:${it.key}" }) { child ->
                     var folderMenuOpen by remember(child.key) { mutableStateOf(false) }
                     Column {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 10.dp),
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                        .background(if (child.key in selectedLocalFolders) MaterialTheme.colorScheme.primary.copy(alpha = .14f) else Color.Transparent)
+                        .padding(start = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         VakoVector(VakoIcon.FOLDER, null, Modifier.width(20.dp).height(20.dp), MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f).heightIn(min = 48.dp)
-                            .clickable { selectedFolder = child.key; selectedLocalUris = emptySet() },
+                            .combinedClickable(onClick = {
+                                if (selectedLocalFolders.isNotEmpty()) selectedLocalFolders =
+                                    if (child.key in selectedLocalFolders) selectedLocalFolders - child.key else selectedLocalFolders + child.key
+                                else { selectedFolder = child.key; selectedLocalUris = emptySet() }
+                            }, onLongClick = { selectedLocalFolders = selectedLocalFolders + child.key }),
                             verticalArrangement = Arrangement.Center) {
                             Text(if (atRoot) volumeLabel(child.label) else child.label,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
