@@ -2382,6 +2382,7 @@ class MainActivity : ComponentActivity() {
         val item = selectedRemotePlaylist
         var renaming by remember(item?.kind) { mutableStateOf(false) }
         var selectedMenuOpen by remember(item?.kind) { mutableStateOf(false) }
+        var multiMenuOpen by remember { mutableStateOf(false) }
         if (showLikedTracks) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showLikedTracks = false }) {
@@ -2403,17 +2404,23 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Ваши плейлисты", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                 ActionIcon(VakoIcon.REFRESH, "Обновить плейлисты Яндекс Музыки", ::loadOwnPlaylists, enabled = !busy)
+                Box {
+                    ActionIcon(VakoIcon.MORE, "Действия с плейлистами", { multiMenuOpen = true })
+                    DropdownMenu(expanded = multiMenuOpen, onDismissRequest = { multiMenuOpen = false }) {
+                        if (selectedRemotePlaylists.isNotEmpty()) {
+                            DropdownMenuItem(text = { Text("Воспроизвести выбранное") }, enabled = !busy,
+                                onClick = { multiMenuOpen = false; playSelectedRemotePlaylists() })
+                            DropdownMenuItem(text = { Text("Снять выбор") }, onClick = {
+                                multiMenuOpen = false; selectedRemotePlaylists = emptySet()
+                            })
+                        } else DropdownMenuItem(text = { Text("Выбрать все плейлисты") },
+                            enabled = ownPlaylists.isNotEmpty(), onClick = {
+                                multiMenuOpen = false; selectedRemotePlaylists = ownPlaylists.map { it.kind }.toSet()
+                            })
+                    }
+                }
             }
             StatusLine()
-            if (selectedRemotePlaylists.isNotEmpty()) Row(Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { selectedRemotePlaylists = emptySet() }) {
-                    Text("Выбрано ${selectedRemotePlaylists.size} ×")
-                }
-                TextButton(onClick = ::playSelectedRemotePlaylists, enabled = !busy) {
-                    Text("Воспроизвести")
-                }
-            }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item(key = "liked") {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).vakoPanel(shape = VakoUi.row)
@@ -2562,6 +2569,21 @@ class MainActivity : ComponentActivity() {
         var sortMenuOpen by remember { mutableStateOf(false) }
         var viewMenuOpen by remember { mutableStateOf(false) }
         var actionsOpen by remember { mutableStateOf(false) }
+        val selectedContainerSongs = when (libraryView) {
+            1 -> {
+                val byUri = localSongs.associateBy { it.uri.toString() }
+                playlistNames.filter { it in selectedLocalPlaylists }
+                    .flatMap { libraryStore.playlistUris(it).mapNotNull(byUri::get) }
+            }
+            2 -> {
+                val node = buildFolderTree(localSongs).find(selectedFolder)
+                node?.children?.values.orEmpty().filter { it.key in selectedLocalFolders }
+                    .flatMap { sortedSongs(it.allSongs()) }
+            }
+            else -> emptyList()
+        }.distinctBy { it.uri }
+        val hasContainerSelection = (libraryView == 1 && selectedLocalPlaylists.isNotEmpty()) ||
+            (libraryView == 2 && selectedLocalFolders.isNotEmpty())
         VakoSectionHeader(if (scanning) "Сканирование…" else if (libraryView == 1)
             "${playlistNames.size} плейлистов" else "${localSongs.size} файлов") {
             if (libraryView == 0) {
@@ -2572,6 +2594,23 @@ class MainActivity : ComponentActivity() {
             Box {
                 ActionIcon(VakoIcon.MORE, "Действия с медиатекой", { actionsOpen = true })
                 DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                    if (hasContainerSelection) {
+                        DropdownMenuItem(text = { Text("Воспроизвести выбранное") },
+                            enabled = selectedContainerSongs.isNotEmpty(), onClick = {
+                                actionsOpen = false
+                                selectedContainerSongs.firstOrNull()?.let { playLocal(it, selectedContainerSongs) }
+                                selectedLocalFolders = emptySet(); selectedLocalPlaylists = emptySet()
+                            })
+                        DropdownMenuItem(text = { Text("Добавить выбранное в очередь") },
+                            enabled = selectedContainerSongs.isNotEmpty(), onClick = {
+                                actionsOpen = false
+                                appendToQueue(selectedContainerSongs.map(QueueItem::Local), false)
+                                selectedLocalFolders = emptySet(); selectedLocalPlaylists = emptySet()
+                            })
+                        DropdownMenuItem(text = { Text("Снять выбор") }, onClick = {
+                            actionsOpen = false; selectedLocalFolders = emptySet(); selectedLocalPlaylists = emptySet()
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Очередь воспроизведения") },
                         leadingIcon = { VakoVector(VakoIcon.QUEUE, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                         actionsOpen = false; showQueue = true; showSound = false
@@ -2793,23 +2832,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (playlistNames.isEmpty()) Text("Плейлистов пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (selectedLocalPlaylists.isNotEmpty()) {
-                val byUri = localSongs.associateBy { it.uri.toString() }
-                val songs = playlistNames.filter { it in selectedLocalPlaylists }
-                    .flatMap { libraryStore.playlistUris(it).mapNotNull(byUri::get) }
-                    .distinctBy { it.uri }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    TextButton(onClick = { selectedLocalPlaylists = emptySet() }) { Text("Выбрано ${selectedLocalPlaylists.size} ×") }
-                    TextButton(onClick = {
-                        songs.firstOrNull()?.let { playLocal(it, songs) }
-                        selectedLocalPlaylists = emptySet()
-                    }, enabled = songs.isNotEmpty()) { Text("Воспроизвести") }
-                    TextButton(onClick = {
-                        appendToQueue(songs.map(QueueItem::Local), false)
-                        selectedLocalPlaylists = emptySet()
-                    }, enabled = songs.isNotEmpty()) { Text("В очередь") }
-                }
-            }
             LazyColumn {
                 items(playlistNames) { name ->
                     Column {
@@ -2957,21 +2979,6 @@ class MainActivity : ComponentActivity() {
             if (sortDescending) compareByDescending<FolderNode, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
             else compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }
         )
-        if (selectedLocalFolders.isNotEmpty()) {
-            val songs = childFolders.filter { it.key in selectedLocalFolders }
-                .flatMap { sortedSongs(it.allSongs()) }.distinctBy { it.uri }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                TextButton(onClick = { selectedLocalFolders = emptySet() }) { Text("Выбрано ${selectedLocalFolders.size} ×") }
-                TextButton(onClick = {
-                    songs.firstOrNull()?.let { playLocal(it, songs) }
-                    selectedLocalFolders = emptySet()
-                }, enabled = songs.isNotEmpty()) { Text("Воспроизвести") }
-                TextButton(onClick = {
-                    appendToQueue(songs.map(QueueItem::Local), false)
-                    selectedLocalFolders = emptySet()
-                }, enabled = songs.isNotEmpty()) { Text("В очередь") }
-            }
-        }
         val visibleSongs = remember(node, includeSubfolders, sortMode, sortDescending) {
             sortedSongs(if (atRoot) emptyList() else if (includeSubfolders) node.allSongs() else node.songs.toList())
         }

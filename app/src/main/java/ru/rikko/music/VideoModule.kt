@@ -357,6 +357,18 @@ object VideoModule {
                 if (allowed) Box {
                     VideoAction(VakoIcon.MORE, "Действия с видео", { actionsMenu = true })
                     DropdownMenu(expanded = actionsMenu, onDismissRequest = { actionsMenu = false }) {
+                        val selectionQueue = if (tab == 0) selectedFolderVideos else selectedPlaylistVideos
+                        if (selectedFolders.isNotEmpty() || selectedPlaylists.isNotEmpty()) {
+                            DropdownMenuItem(text = { Text("Воспроизвести выбранное") },
+                                enabled = selectionQueue.isNotEmpty(), onClick = {
+                                    actionsMenu = false
+                                    selectionQueue.firstOrNull()?.let { open(it, queue = selectionQueue) }
+                                    selectedFolders = emptySet(); selectedPlaylists = emptySet()
+                                })
+                            DropdownMenuItem(text = { Text("Снять выбор") }, onClick = {
+                                actionsMenu = false; selectedFolders = emptySet(); selectedPlaylists = emptySet()
+                            })
+                        }
                         if (tab != 5) DropdownMenuItem(text = { Text("Вид видео") },
                             leadingIcon = { VakoVector(VakoIcon.LIST, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                             actionsMenu = false; viewMenu = true
@@ -427,17 +439,6 @@ object VideoModule {
                     TextButton(onClick = { target = VideoDestination("move", selectedVideos) }) { Text("Перенести") }
                     TextButton(onClick = { target = VideoDestination("copy", selectedVideos) }) { Text("Копировать") }
                     TextButton(onClick = { delete(selectedVideos) }) { Text("Удалить") }
-                }
-            }
-            val selectionQueue = if (tab == 0) selectedFolderVideos else selectedPlaylistVideos
-            if (selectedFolders.isNotEmpty() || selectedPlaylists.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    TextButton(onClick = { selectedFolders = emptySet(); selectedPlaylists = emptySet() }) {
-                        Text("Выбрано ${if (tab == 0) selectedFolders.size else selectedPlaylists.size} ×")
-                    }
-                    TextButton(onClick = { selectionQueue.firstOrNull()?.let { open(it, queue = selectionQueue) } },
-                        enabled = selectionQueue.isNotEmpty()) { Text("Воспроизвести") }
                 }
             }
             var showVideoPath by remember(folder, selectedVolume) { mutableStateOf(false) }
