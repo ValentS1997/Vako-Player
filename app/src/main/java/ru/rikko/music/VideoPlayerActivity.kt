@@ -60,6 +60,7 @@ class VideoPlayerActivity : ComponentActivity() {
         const val EXTRA_PLAYLIST = "video_playlist"
         const val EXTRA_START_POSITION = "video_start_position"
         const val EXTRA_QUEUE = "video_queue"
+        const val EXTRA_QUEUE_ID = "video_queue_id"
         private const val PIP_PREVIOUS = "ru.rikko.music.video.PREVIOUS"
         private const val PIP_TOGGLE = "ru.rikko.music.video.TOGGLE"
         private const val PIP_NEXT = "ru.rikko.music.video.NEXT"
@@ -128,7 +129,6 @@ class VideoPlayerActivity : ComponentActivity() {
     private val controlsHandler = Handler(Looper.getMainLooper())
     private var controlsVisible = true
     private var inPip = false
-    private var pipSessionActive = false
     private val hideControls = Runnable {
         if (!inPip && ::playerView.isInitialized) {
             controlsVisible = false
@@ -157,7 +157,8 @@ class VideoPlayerActivity : ComponentActivity() {
         videoUri = intent.data ?: run { finish(); return }
         activePlayer = WeakReference(this)
         applyOrientation(preferences.getInt("orientation_mode", 0))
-        playlistItems = intent.getStringArrayListExtra(EXTRA_QUEUE).orEmpty()
+        playlistItems = intent.getStringExtra(EXTRA_QUEUE_ID)?.let { VideoPlaybackQueue.load(cacheDir, it) }
+            ?: intent.getStringArrayListExtra(EXTRA_QUEUE).orEmpty()
         if (playlistItems.isEmpty()) intent.getStringExtra(EXTRA_PLAYLIST)?.let { name ->
             playlistItems = VideoPlaylistStore(this).get(name)?.items.orEmpty()
         }
@@ -890,7 +891,6 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!isInPictureInPictureMode) pipSessionActive = false
         if (::videoUri.isInitialized) refreshBookmarkMarkers()
     }
 
@@ -905,9 +905,8 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        // A visible PiP remains started. Closing its system window stops the Activity;
-        // do not leave ExoPlayer's audio running while waiting for onDestroy().
-        if (::player.isInitialized && (pipSessionActive || isFinishing)) {
+        // A visible PiP remains started. A stopped activity must not play behind other apps.
+        if (::player.isInitialized) {
             savePosition()
             player.pause()
         }
@@ -936,7 +935,6 @@ class VideoPlayerActivity : ComponentActivity() {
         }
         enteringPip = false
         inPip = isInPictureInPictureMode
-        if (isInPictureInPictureMode) pipSessionActive = true
         playerView.useController = !isInPictureInPictureMode
         if (isInPictureInPictureMode) {
             controlsHandler.removeCallbacks(hideControls)

@@ -212,49 +212,44 @@ object VideoModule {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }, "Поделиться видео"))
         }
-        fun open(video: LocalVideo, playlist: String? = null, queue: List<LocalVideo> = videos) {
-            onOpenVideo()
-            context.startActivity(Intent(context, VideoPlayerActivity::class.java).apply {
-                data = video.uri
-                putExtra(VideoPlayerActivity.EXTRA_TITLE, video.name)
-                putExtra(VideoPlayerActivity.EXTRA_DURATION, video.durationMs)
-                if (playlist != null) putExtra(VideoPlayerActivity.EXTRA_PLAYLIST, playlist)
-                val position = queue.indexOfFirst { it.uri == video.uri }
-                val nearby = if (position < 0) listOf(video) else
-                    queue.subList((position - 250).coerceAtLeast(0), (position + 251).coerceAtMost(queue.size))
-                putStringArrayListExtra(VideoPlayerActivity.EXTRA_QUEUE, ArrayList(nearby.map { it.uri.toString() }))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            })
+        var openingVideo by remember { mutableStateOf(false) }
+        fun open(video: LocalVideo, queue: List<LocalVideo>, positionMs: Long? = null) {
+            if (openingVideo) return
+            openingVideo = true
+            scope.launch {
+                try {
+                    val queueId = if (queue.size > 1) withContext(Dispatchers.IO) {
+                        VideoPlaybackQueue.save(context.cacheDir, queue.map { it.uri.toString() })
+                    } else null
+                    onOpenVideo()
+                    context.startActivity(Intent(context, VideoPlayerActivity::class.java).apply {
+                        data = video.uri
+                        putExtra(VideoPlayerActivity.EXTRA_TITLE, video.name)
+                        putExtra(VideoPlayerActivity.EXTRA_DURATION, video.durationMs)
+                        positionMs?.let { putExtra(VideoPlayerActivity.EXTRA_START_POSITION, it) }
+                        queueId?.let { putExtra(VideoPlayerActivity.EXTRA_QUEUE_ID, it) }
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    })
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = e.localizedMessage ?: "Не удалось открыть видео"
+                } finally {
+                    openingVideo = false
+                }
+            }
         }
         fun openRecent(entry: VideoHistoryEntry, queue: List<LocalVideo>) {
             val video = videos.firstOrNull { it.uri.toString() == entry.uri }
-            if (video == null) {
-                error = "Видео недоступно или удалено. Выберите другое видео."
-                return
-            }
-            onOpenVideo()
-            context.startActivity(Intent(context, VideoPlayerActivity::class.java).apply {
-                data = video.uri
-                putExtra(VideoPlayerActivity.EXTRA_TITLE, video.name)
-                putExtra(VideoPlayerActivity.EXTRA_DURATION, video.durationMs)
-                putExtra(VideoPlayerActivity.EXTRA_START_POSITION, entry.positionMs)
-                putStringArrayListExtra(VideoPlayerActivity.EXTRA_QUEUE, ArrayList(queue.map { it.uri.toString() }))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            })
+            if (video == null) error = "Видео недоступно или удалено. Выберите другое видео."
+            else open(video, queue, entry.positionMs)
         }
         fun openBookmark(bookmark: VideoBookmark) {
             val video = videos.firstOrNull { it.uri.toString() == bookmark.uri }
-            if (video == null) { error = "Видео закладки недоступно"; return }
-            onOpenVideo()
-            context.startActivity(Intent(context, VideoPlayerActivity::class.java).apply {
-                data = video.uri
-                putExtra(VideoPlayerActivity.EXTRA_TITLE, video.name)
-                putExtra(VideoPlayerActivity.EXTRA_DURATION, video.durationMs)
-                putExtra(VideoPlayerActivity.EXTRA_START_POSITION, bookmark.positionMs)
-                putStringArrayListExtra(VideoPlayerActivity.EXTRA_QUEUE, arrayListOf(video.uri.toString()))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            })
+            if (video == null) error = "Видео закладки недоступно"
+            else open(video, listOf(video), bookmark.positionMs)
         }
+
         fun sorted(list: List<LocalVideo>): List<LocalVideo> = when (sort) {
             0 -> list.sortedBy { it.name.lowercase() }
             2 -> list.sortedByDescending { it.durationMs }
@@ -325,18 +320,32 @@ object VideoModule {
                 history = historyStore.all()
             } catch (exception: Exception) { error = exception.localizedMessage ?: "Не удалось прочитать видео" }
         }
-        val videoByUri = videos.associateBy { it.uri.toString() }
-        val selectedVideos = videos.filter { it.uri.toString() in selectedUris }
-        val visibleVideos = when (tab) {
-            1 -> sorted(videos)
-            2 -> selectedPlaylist?.let { name -> playlistList.firstOrNull { it.name == name }?.items?.mapNotNull(videoByUri::get) }.orEmpty()
-            3 -> history.mapNotNull { videoByUri[it.uri] }
-            4 -> sorted(videos.filter { it.uri.toString() in favoriteUris })
-            else -> if (selectedVolume == null) emptyList() else sorted(videos.filter { it.volume == selectedVolume && it.path == folder.trimEnd('/') })
+        val videoByUri = remember(videos) { videos.associateBy { it.uri.toString() } }
+        val historyByUri = remember(history) { history.associateBy { it.uri } }
+        val positions = remember { context.getSharedPreferences("vako_video", 0) }
+        val byFolder = remember(videos) { videos.groupBy { VideoFolderRef(it.volume, it.path) } }
+        val byVolume = remember(videos) { videos.groupBy { it.volume } }
+        val selectedVideos = remember(videos, selectedUris) {
+            if (selectedUris.isEmpty()) emptyList() else videos.filter { it.uri.toString() in selectedUris }
         }
-        val folders = if (tab != 0) emptyList() else if (selectedVolume == null) videos.map { it.volume }.distinct().sorted()
-            else videos.asSequence().filter { it.volume == selectedVolume && it.path.startsWith(folder) }
-                .mapNotNull { it.path.removePrefix(folder).substringBefore('/').takeIf(String::isNotEmpty) }.distinct().sorted().toList()
+        val visibleVideos = remember(videos, sort, tab, selectedPlaylist, playlistList, history, favoriteUris,
+            selectedVolume, folder) {
+            when (tab) {
+                1 -> sorted(videos)
+                2 -> playlistList.firstOrNull { it.name == selectedPlaylist }?.items?.mapNotNull(videoByUri::get).orEmpty()
+                3 -> history.mapNotNull { videoByUri[it.uri] }
+                4 -> sorted(videos.filter { it.uri.toString() in favoriteUris })
+                else -> sorted(byFolder[VideoFolderRef(selectedVolume.orEmpty(), folder.trimEnd('/'))].orEmpty())
+            }
+        }
+        val folderCounts = remember(byVolume, tab, selectedVolume, folder) {
+            if (tab != 0) emptyMap()
+            else if (selectedVolume == null) byVolume.mapValues { it.value.size }
+            else byVolume[selectedVolume].orEmpty().asSequence().filter { it.path.startsWith(folder) }
+                .mapNotNull { it.path.removePrefix(folder).substringBefore('/').takeIf(String::isNotEmpty) }
+                .groupingBy { it }.eachCount()
+        }
+        val folders = remember(folderCounts) { folderCounts.keys.sorted() }
         val scopedHistory = when {
             tab == 0 && selectedVolume != null -> history.filter { entry ->
                 videoByUri[entry.uri]?.let { it.volume == selectedVolume && it.path == folder.trimEnd('/') } == true
@@ -350,7 +359,7 @@ object VideoModule {
         val continueQueue = continueEntry?.let { entry ->
             val video = videoByUri.getValue(entry.uri)
             if (tab != 3 && tab != 5 && visibleVideos.any { it.uri.toString() == entry.uri }) visibleVideos
-            else sorted(videos.filter { it.volume == video.volume && it.path == video.path })
+            else sorted(byFolder[VideoFolderRef(video.volume, video.path)].orEmpty())
         }.orEmpty()
         val videoListState = remember(tab, selectedVolume, folder, selectedPlaylist) { LazyListState() }
         var continueButtonVisible by remember(tab, selectedVolume, folder, selectedPlaylist) { mutableStateOf(true) }
@@ -361,9 +370,11 @@ object VideoModule {
                 videoListState.firstVisibleItemScrollOffset, videoListState.isScrollInProgress) }
                 .collect { (index, offset, scrolling) ->
                     if (scrolling) {
-                        val delta = (index - previousIndex) * 1000 + offset - previousOffset
-                        if (delta > 2) continueButtonVisible = false
-                        else if (delta < -2) continueButtonVisible = true
+                        if (index > previousIndex || (index == previousIndex && offset > previousOffset + 2)) {
+                            continueButtonVisible = false
+                        } else if (index < previousIndex || (index == previousIndex && offset < previousOffset - 2)) {
+                            continueButtonVisible = true
+                        }
                     }
                     previousIndex = index
                     previousOffset = offset
@@ -558,7 +569,7 @@ object VideoModule {
                         val volume = selectedVolume
                         val path = if (volume == null) "" else (folder + name).trim('/')
                         VideoRow("▣  ${if (volume == null) volumeTitle(name) else name}",
-                            if (volume == null) "Накопитель" else "Папка · ${folderVideos(volume, path).size} видео",
+                            if (volume == null) "Накопитель" else "Папка · ${folderCounts[name] ?: 0} видео",
                             checked = VideoFolderRef(volume ?: name, path) in selectedFolders,
                             onClick = {
                                 val ref = VideoFolderRef(volume ?: name, path)
@@ -579,8 +590,7 @@ object VideoModule {
                       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                        group.forEach { video ->
                         val uri = video.uri.toString()
-                        val saved = history.firstOrNull { it.uri == uri }?.positionMs
-                            ?: context.getSharedPreferences("vako_video", 0).getLong(uri, 0)
+                        val saved = historyByUri[uri]?.positionMs ?: positions.getLong(uri, 0)
                         val details = buildString {
                             append(VideoStore.formatDuration(video.durationMs))
                             if (video.width > 0) append(" · ${video.width}×${video.height}")
@@ -591,7 +601,7 @@ object VideoModule {
                             thumbnailVersion = "${video.sizeBytes}:${video.modifiedSeconds}",
                             modifier = if (viewMode == 0) Modifier.fillMaxWidth() else Modifier.weight(1f),
                             checked = uri in selectedUris,
-                            onClick = { if (selectedUris.isNotEmpty()) selectedUris = if (uri in selectedUris) selectedUris - uri else selectedUris + uri else if (tab == 3) openRecent(history.first { it.uri == uri }, sorted(videos.filter { it.volume == video.volume && it.path == video.path })) else open(video, selectedPlaylist, visibleVideos) },
+                            onClick = { if (selectedUris.isNotEmpty()) selectedUris = if (uri in selectedUris) selectedUris - uri else selectedUris + uri else if (tab == 3) openRecent(history.first { it.uri == uri }, sorted(byFolder[VideoFolderRef(video.volume, video.path)].orEmpty())) else open(video, visibleVideos) },
                             onLongClick = { selectedUris = selectedUris + uri },
                             menu = buildList {
                                 add("Выбрать" to { selectedUris = selectedUris + uri })

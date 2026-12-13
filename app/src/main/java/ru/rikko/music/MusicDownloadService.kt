@@ -17,13 +17,14 @@ import java.util.concurrent.Executors
 
 /** Owns a user initiated download batch independently of the activity. */
 class MusicDownloadService : Service() {
-    private data class Batch(
-        val token: String,
-        val quality: Quality,
-        val tracks: List<Track>,
-        val folder: String?,
+    private data class Group(val folder: String?, val tracks: List<Track>)
+    private data class Plan(
+        val groups: List<Group>,
         val playlists: List<MusicRepository.UserPlaylist>,
-    )
+    ) {
+        val isEmpty get() = groups.isEmpty() && playlists.isEmpty()
+    }
+    private data class Batch(val token: String, val quality: Quality, val plan: Plan, val accountRevision: Int)
 
     data class State(
         val running: Boolean = false,
@@ -32,6 +33,7 @@ class MusicDownloadService : Service() {
         val total: Int = 0,
         val trackProgress: Float = 0f,
         val libraryRevision: Int = 0,
+        val canRetry: Boolean = false,
     )
 
     companion object {
@@ -42,6 +44,8 @@ class MusicDownloadService : Service() {
 
         // The request is handed over on the main thread. Credentials never enter the Intent.
         private var pending: Batch? = null
+        private var retryPlan: Plan? = null
+        private var accountRevision = 0
         var state by mutableStateOf(State())
             private set
 
@@ -52,16 +56,30 @@ class MusicDownloadService : Service() {
             tracks: List<Track> = emptyList(),
             folder: String? = null,
             playlists: List<MusicRepository.UserPlaylist> = emptyList(),
-        ): Boolean {
-            if (state.running || token.isBlank() || (tracks.isEmpty() && playlists.isEmpty())) return false
-            pending = Batch(token, quality, tracks, folder, playlists)
+        ): Boolean = start(context, token, quality,
+            Plan(if (tracks.isEmpty()) emptyList() else listOf(Group(folder, tracks)), playlists))
+
+        fun retry(context: Context, token: String, quality: Quality): Boolean {
+            val plan = retryPlan ?: return false
+            return start(context, token, quality, plan)
+        }
+
+        fun discardRetry() {
+            accountRevision++
+            retryPlan = null
+            state = state.copy(canRetry = false)
+        }
+
+        private fun start(context: Context, token: String, quality: Quality, plan: Plan): Boolean {
+            if (state.running || token.isBlank() || plan.isEmpty) return false
+            pending = Batch(token, quality, plan, accountRevision)
             state = State(running = true, message = "Подготовка загрузки…", libraryRevision = state.libraryRevision)
             return try {
                 context.startForegroundService(Intent(context, MusicDownloadService::class.java))
                 true
             } catch (_: RuntimeException) {
                 pending = null
-                state = state.copy(running = false, message = "Не удалось запустить загрузку. Откройте приложение и повторите.")
+                state = state.copy(running = false, canRetry = retryPlan != null, message = "Не удалось запустить загрузку. Откройте приложение и повторите.")
                 false
             }
         }
@@ -95,7 +113,7 @@ class MusicDownloadService : Service() {
         try {
             startForeground(NOTIFICATION_ID, notification(state))
         } catch (_: RuntimeException) {
-            state = state.copy(running = false, message = "Android не разрешил фоновую загрузку. Повторите из приложения.")
+            state = state.copy(running = false, canRetry = retryPlan != null, message = "Android не разрешил фоновую загрузку. Повторите из приложения.")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -106,25 +124,29 @@ class MusicDownloadService : Service() {
     }
 
     private fun download(batch: Batch) {
-        var failedPlaylists = 0
-        val groups = mutableListOf<Pair<String?, List<Track>>>()
-        if (batch.tracks.isNotEmpty()) groups.add(batch.folder to batch.tracks)
-        for (playlist in batch.playlists) {
+        val failedPlaylists = mutableListOf<MusicRepository.UserPlaylist>()
+        val failedGroups = mutableListOf<Group>()
+        val groups = batch.plan.groups.toMutableList()
+        for (playlist in batch.plan.playlists) {
             if (cancelled || destroyed) break
             try {
-                groups.add(playlist.title to MusicRepository.playlistTracks(playlist, batch.token))
+                groups.add(Group(playlist.title, MusicRepository.playlistTracks(playlist, batch.token)))
             } catch (_: Exception) {
-                failedPlaylists++
+                if (!cancelled && !destroyed) failedPlaylists.add(playlist)
             }
         }
-        val total = groups.sumOf { it.second.size }
+        val total = groups.sumOf { it.tracks.size }
         var done = 0
         var saved = 0
         val downloader = Downloader(applicationContext)
         publish("Скачивание музыки…", done, total)
         downloadLoop@ for ((folder, tracks) in groups) {
+            val failedTracks = mutableListOf<Track>()
             for (track in tracks) {
-                if (cancelled || destroyed) break@downloadLoop
+                if (cancelled || destroyed) {
+                    if (failedTracks.isNotEmpty()) failedGroups.add(Group(folder, failedTracks))
+                    break@downloadLoop
+                }
                 var lastUpdate = 0L
                 try {
                     downloader.downloadTrack(track, batch.token, batch.quality,
@@ -139,25 +161,31 @@ class MusicDownloadService : Service() {
                     }
                     saved++
                 } catch (_: Exception) {
-                    if (cancelled || destroyed) break@downloadLoop
-                    // A failed track must not stop the rest of the batch.
+                    if (cancelled || destroyed) {
+                        if (failedTracks.isNotEmpty()) failedGroups.add(Group(folder, failedTracks))
+                        break@downloadLoop
+                    }
+                    failedTracks.add(track)
                 }
                 done++
                 publish("Скачано: $saved из $total", done, total)
             }
+            if (failedTracks.isNotEmpty()) failedGroups.add(Group(folder, failedTracks))
         }
         main.post {
             if (destroyed) return@post
             val note = when {
                 cancelled -> "Загрузка остановлена. Сохранено: $saved"
-                total == 0 && failedPlaylists == 0 -> "Нет доступных треков для загрузки"
+                total == 0 && failedPlaylists.isEmpty() -> "Нет доступных треков для загрузки"
                 else -> "Сохранено: $saved из $total"
             }
             val failures = listOfNotNull(
                 (done - saved).takeIf { it > 0 }?.let { "ошибок треков: $it" },
-                failedPlaylists.takeIf { it > 0 }?.let { "плейлистов не прочитано: $it" },
+                failedPlaylists.size.takeIf { it > 0 }?.let { "плейлистов не прочитано: $it" },
             )
-            state = state.copy(running = false, message = (listOf(note) + failures).joinToString(" · "),
+            retryPlan = Plan(failedGroups, failedPlaylists).takeIf { !it.isEmpty && batch.accountRevision == accountRevision }
+            state = state.copy(running = false, canRetry = retryPlan != null,
+                message = (listOf(note) + failures).joinToString(" · "),
                 done = done, total = total, libraryRevision = state.libraryRevision + if (saved > 0) 1 else 0)
             active = false
             stopForeground(STOP_FOREGROUND_REMOVE)

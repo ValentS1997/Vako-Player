@@ -28,6 +28,8 @@ data class LocalSong(
 
 /** Local library index and user-defined organization. No audio data is copied. */
 class LibraryStore(private val context: Context) {
+    companion object { private val playlistLock = Any() }
+
     private val prefs = context.getSharedPreferences("rikko_local", Context.MODE_PRIVATE)
 
     fun audioPermission(): String = if (Build.VERSION.SDK_INT >= 33)
@@ -55,14 +57,15 @@ class LibraryStore(private val context: Context) {
     }
 
     /** Remove references after Android has deleted the underlying audio files. */
-    fun forgetUris(removed: Set<String>) {
-        if (removed.isEmpty()) return
+    fun forgetUris(removed: Set<String>): Unit = synchronized(playlistLock) {
+        if (removed.isEmpty()) return@synchronized
         listOf("uris", "recent", "favorites").forEach { key ->
             putStrings(key, strings(key).filterNot(removed::contains))
         }
         val playlists = playlistsJson()
         for (name in playlists.keys()) {
-            val remaining = playlistUris(name).filterNot(removed::contains)
+            val entries = playlists.optJSONArray(name) ?: JSONArray()
+            val remaining = (0 until entries.length()).map(entries::getString).filterNot(removed::contains)
             playlists.put(name, JSONArray(remaining))
         }
         prefs.edit().putString("playlists", playlists.toString()).apply()
@@ -183,54 +186,57 @@ class LibraryStore(private val context: Context) {
         return json.keys().asSequence().toList().sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
 
-    fun createPlaylist(name: String): Boolean {
+    fun createPlaylist(name: String): Boolean = synchronized(playlistLock) {
         val clean = name.trim()
-        if (clean.isEmpty()) return false
+        if (clean.isEmpty()) return@synchronized false
         val json = playlistsJson()
-        if (json.has(clean)) return false
+        if (json.has(clean)) return@synchronized false
         json.put(clean, JSONArray())
         prefs.edit().putString("playlists", json.toString()).apply()
-        return true
+        return@synchronized true
     }
 
-    fun importPlaylist(name: String, uris: List<String>): Boolean {
-        val clean = name.trim()
-        if (clean.isEmpty()) return false
-        val json = playlistsJson()
-        if (json.has(clean)) return false
-        json.put(clean, JSONArray(uris.distinct()))
-        prefs.edit().putString("playlists", json.toString()).apply()
-        return true
+    internal fun importPlaylists(entries: List<PlaylistBackup.Playlist>): Int = synchronized(playlistLock) {
+        if (entries.isEmpty()) return@synchronized 0
+        val root = playlistsJson()
+        val names = root.keys().asSequence().toMutableSet()
+        for (entry in entries) {
+            val name = PlaylistBackup.importedName(entry.name, names)
+            root.put(name, JSONArray(entry.items.distinct()))
+            names.add(name)
+        }
+        prefs.edit().putString("playlists", root.toString()).apply()
+        entries.size
     }
 
-    fun createPlaylistFromSongs(name: String, songs: List<LocalSong>): Boolean {
+    fun createPlaylistFromSongs(name: String, songs: List<LocalSong>): Boolean = synchronized(playlistLock) {
         val clean = name.trim()
-        if (clean.isEmpty() || songs.isEmpty()) return false
+        if (clean.isEmpty() || songs.isEmpty()) return@synchronized false
         val json = playlistsJson()
-        if (json.has(clean)) return false
+        if (json.has(clean)) return@synchronized false
         json.put(clean, JSONArray(songs.map { it.uri.toString() }.distinct()))
         prefs.edit().putString("playlists", json.toString()).apply()
-        return true
+        return@synchronized true
     }
 
-    fun addManyToPlaylist(name: String, songs: List<LocalSong>) {
+    fun addManyToPlaylist(name: String, songs: List<LocalSong>): Unit = synchronized(playlistLock) {
         val json = playlistsJson()
-        if (!json.has(name)) return
+        if (!json.has(name)) return@synchronized
         val values = (playlistUris(name) + songs.map { it.uri.toString() }).distinct()
         json.put(name, JSONArray(values))
         prefs.edit().putString("playlists", json.toString()).apply()
     }
 
-    fun renamePlaylist(oldName: String, newName: String): Boolean {
+    fun renamePlaylist(oldName: String, newName: String): Boolean = synchronized(playlistLock) {
         val clean = newName.trim()
-        if (clean.isEmpty() || clean == oldName) return false
+        if (clean.isEmpty() || clean == oldName) return@synchronized false
         val json = playlistsJson()
-        if (!json.has(oldName) || json.has(clean)) return false
+        if (!json.has(oldName) || json.has(clean)) return@synchronized false
         val tracks = json.optJSONArray(oldName) ?: JSONArray()
         json.remove(oldName)
         json.put(clean, tracks)
         prefs.edit().putString("playlists", json.toString()).apply()
-        return true
+        return@synchronized true
     }
 
     fun playlistUris(name: String): List<String> {
@@ -238,7 +244,7 @@ class LibraryStore(private val context: Context) {
         return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
     }
 
-    fun addToPlaylist(name: String, uri: Uri) {
+    fun addToPlaylist(name: String, uri: Uri): Unit = synchronized(playlistLock) {
         val json = playlistsJson()
         val tracks = playlistUris(name).toMutableList()
         if (uri.toString() !in tracks) tracks += uri.toString()
@@ -246,24 +252,24 @@ class LibraryStore(private val context: Context) {
         prefs.edit().putString("playlists", json.toString()).apply()
     }
 
-    fun removeFromPlaylist(name: String, uri: Uri) {
+    fun removeFromPlaylist(name: String, uri: Uri): Unit = synchronized(playlistLock) {
         val json = playlistsJson()
         json.put(name, JSONArray(playlistUris(name).filterNot { it == uri.toString() }))
         prefs.edit().putString("playlists", json.toString()).apply()
     }
 
-    fun moveInPlaylist(name: String, uri: Uri, direction: Int) {
+    fun moveInPlaylist(name: String, uri: Uri, direction: Int): Unit = synchronized(playlistLock) {
         val tracks = playlistUris(name).toMutableList()
         val from = tracks.indexOf(uri.toString())
         val to = from + direction
-        if (from < 0 || to !in tracks.indices) return
+        if (from < 0 || to !in tracks.indices) return@synchronized
         java.util.Collections.swap(tracks, from, to)
         val json = playlistsJson()
         json.put(name, JSONArray(tracks))
         prefs.edit().putString("playlists", json.toString()).apply()
     }
 
-    fun deletePlaylist(name: String) {
+    fun deletePlaylist(name: String): Unit = synchronized(playlistLock) {
         val json = playlistsJson()
         json.remove(name)
         prefs.edit().putString("playlists", json.toString()).apply()

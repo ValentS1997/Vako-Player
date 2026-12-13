@@ -11,9 +11,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.app.RecoverableSecurityException
 import android.media.MediaPlayer
-import android.media.MediaMetadataRetriever
 import android.media.audiofx.Equalizer
-import android.graphics.BitmapFactory
 import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Bundle
@@ -337,6 +335,9 @@ class MainActivity : ComponentActivity() {
     private var pendingExternalAudio: LocalSong? = null
     private val player: MediaPlayer? get() = playbackService?.player
     private val playbackListener = object : PlaybackService.Listener {
+        override fun onArtworkChanged(bitmap: android.graphics.Bitmap?) {
+            cover = bitmap?.asImageBitmap()
+        }
         override fun onPrepared(duration: Int) {
             prepared = true
             durationMs = duration
@@ -344,6 +345,8 @@ class MainActivity : ComponentActivity() {
             if (eqEnabled) startEqualizer()
             status = ""
             if (visualizerVisible || miniSpectrumEnabled) startVisualizer()
+        }
+        override fun onStatsChanged() {
             if (libraryView == 8) refreshMostPlayed()
         }
         override fun onCompletion() {
@@ -354,7 +357,13 @@ class MainActivity : ComponentActivity() {
                 playing = true
             } else nextTrack(automatic = true)
         }
-        override fun onError() { playing = false; status = "Ошибка воспроизведения" }
+        override fun onError() {
+            playing = false
+            prepared = false
+            currentPositionMs = 0
+            durationMs = 0
+            status = "Ошибка воспроизведения"
+        }
         override fun onPlayRequest() {
             if (queue.isNotEmpty()) playQueueItem()
         }
@@ -386,6 +395,7 @@ class MainActivity : ComponentActivity() {
             val service = (binder as? PlaybackService.LocalBinder)?.service ?: return
             playbackService = service
             service.listener = playbackListener
+            playbackListener.onArtworkChanged(service.albumArt)
             audioSpeed = service.audioSpeed
             audioPitch = service.audioPitch
             audioBalance = service.audioBalance
@@ -460,19 +470,9 @@ class MainActivity : ComponentActivity() {
                     }
                 } ?: error("Не удалось открыть файл")
                 val data = PlaylistBackup.decode(bytes.toString(Charsets.UTF_8.name()))
-                val audioNames = libraryStore.playlistNames().toMutableSet()
-                val videoStore = VideoPlaylistStore(this)
-                val videoNames = videoStore.all().map { it.name }.toMutableSet()
-                data.audio.forEach { entry ->
-                    val name = PlaylistBackup.importedName(entry.name, audioNames)
-                    if (libraryStore.importPlaylist(name, entry.items)) audioNames.add(name)
-                }
-                data.video.forEach { entry ->
-                    val name = PlaylistBackup.importedName(entry.name, videoNames)
-                    videoStore.create(name, entry.items)
-                    videoNames.add(name)
-                }
-                "Импортировано: ${data.audio.size} аудио и ${data.video.size} видео плейлистов"
+                val audioCount = libraryStore.importPlaylists(data.audio)
+                val videoCount = VideoPlaylistStore(this).importPlaylists(data.video)
+                "Импортировано: $audioCount аудио и $videoCount видео плейлистов"
             }
             postIfActive {
                 playlistBackupStatus = result.getOrElse { "Ошибка импорта: ${it.message}" }
@@ -480,6 +480,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private val downloadNotificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> downloadNotificationsAllowed = granted }
+
+    private var downloadNotificationsAllowed by mutableStateOf(false)
 
     private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) refreshLibrary() else status = "Доступ к аудио не предоставлен; выбранные файлы всё равно доступны"
@@ -620,6 +626,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onPostResume() {
         super.onPostResume()
+        downloadNotificationsAllowed = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+            this, Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
         if ((visualizerVisible || miniSpectrumEnabled) && prepared && visualizer == null &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startVisualizer()
@@ -752,7 +761,7 @@ class MainActivity : ComponentActivity() {
         val current = restored[queueIndex]
         currentTitle = playbackService?.title?.takeIf { activePlayback } ?: when (current) { is QueueItem.Local -> current.song.title; is QueueItem.Remote -> current.track.title }
         currentArtist = playbackService?.artist?.takeIf { activePlayback } ?: when (current) { is QueueItem.Local -> current.song.artist; is QueueItem.Remote -> current.track.artist }
-        cover = null
+        cover = if (activePlayback) playbackService?.albumArt?.asImageBitmap() else null
         currentPositionMs = if (activePlayback) player?.currentPosition ?: 0 else 0
         durationMs = if (prepared) player?.duration ?: 0 else 0
         repeatMode = snapshot.repeatMode
@@ -1320,7 +1329,6 @@ class MainActivity : ComponentActivity() {
         currentPositionMs = 0
         durationMs = 0
         cover = null
-        loadCover(item, generation)
         when (item) {
             is QueueItem.Local -> {
                 currentTitle = item.song.title
@@ -1478,28 +1486,6 @@ class MainActivity : ComponentActivity() {
             else -> compareBy<LocalSong> { it.title.lowercase() }
         }
         return songs.sortedWith(if (sortDescending) comparator.reversed() else comparator)
-    }
-
-    private fun loadCover(item: QueueItem, generation: Int) {
-        backgroundTask {
-            val image = try {
-                val bytes = when (item) {
-                    is QueueItem.Local -> {
-                        val retriever = MediaMetadataRetriever()
-                        try { retriever.setDataSource(this, item.song.uri); retriever.embeddedPicture }
-                        finally { retriever.release() }
-                    }
-                    is QueueItem.Remote -> YandexMusic.coverUrl(item.track.coverUri, "300x300")?.let {
-                        Http.getBytes(it, maxBytes = 4 * 1024 * 1024)
-                    }
-                }
-                bytes?.let {
-                    BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inSampleSize = 2 })
-                        ?.asImageBitmap()
-                }
-            } catch (_: Exception) { null }
-            postIfActive { if (generation == playbackGeneration) cover = image }
-        }
     }
 
     private fun startEqualizer() {
@@ -1685,7 +1671,7 @@ class MainActivity : ComponentActivity() {
                 val snapshot = queueSnapshot()
                 playbackService?.setQueueCapabilities(QueueNavigator.previous(snapshot) != null,
                     QueueNavigator.next(snapshot, false, { 0 }) != null)
-                withContext(Dispatchers.IO) { savedQueueStore.saveCurrent(snapshot) }
+                savedQueueStore.saveCurrent(snapshot)
             }
         }
         LaunchedEffect(currentTitle) {
@@ -2224,6 +2210,11 @@ class MainActivity : ComponentActivity() {
             }
             if (remoteView != 4) ActionIcon(VakoIcon.FOLDER, "Открыть загрузки", { remoteView = 4 })
         }
+        if (state.canRetry && token.isNotBlank()) {
+            TextButton(onClick = { MusicDownloadService.retry(this, token, downloadQuality) }) {
+                Text("Повторить ошибки")
+            }
+        }
         if (state.running) {
             if (state.total > 0) LinearProgressIndicator(
                 progress = { (state.done + state.trackProgress) / state.total }, modifier = Modifier.fillMaxWidth()
@@ -2253,6 +2244,18 @@ class MainActivity : ComponentActivity() {
         VakoSectionHeader("Загрузки") {
             if (openedFolder != null) ActionIcon(VakoIcon.BACK, "К папкам загрузок", { openedFolder = null })
             ActionIcon(VakoIcon.REFRESH, "Обновить загрузки", { refresh++ })
+            if (Build.VERSION.SDK_INT >= 33 && !downloadNotificationsAllowed) {
+                var menuOpen by remember { mutableStateOf(false) }
+                Box {
+                    ActionIcon(VakoIcon.MORE, "Настройки загрузок", { menuOpen = true })
+                    DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Включить уведомления о загрузках") }, onClick = {
+                            menuOpen = false
+                            downloadNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        })
+                    }
+                }
+            }
         }
         val path = openedFolder ?: root
         Text(path, style = MaterialTheme.typography.bodySmall)
@@ -3557,6 +3560,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(8.dp))
                         Row {
                             Button(onClick = {
+                                MusicDownloadService.discardRetry()
                                 tokenStore.write(tokenInput)
                                 token = tokenStore.read()
                                 tokenInput = ""
@@ -3567,6 +3571,7 @@ class MainActivity : ComponentActivity() {
                             if (token.isNotBlank()) {
                                 Spacer(Modifier.width(8.dp))
                                 TextButton(onClick = {
+                                    MusicDownloadService.discardRetry()
                                     tokenStore.write("")
                                     token = ""
                                     ownPlaylists = emptyList(); selectedRemotePlaylist = null; remotePlaylistTracks = emptyList()
