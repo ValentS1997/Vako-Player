@@ -68,63 +68,68 @@ class LibraryStore(private val context: Context) {
         prefs.edit().putString("playlists", playlists.toString()).apply()
     }
 
-    fun songs(): List<LocalSong> {
+    fun songs(downloadsOnly: Boolean = false): List<LocalSong> {
         val found = linkedMapOf<String, LocalSong>()
-        if (hasAudioPermission()) {
-            val projection = arrayOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.ALBUM,
-                MediaStore.Audio.Media.GENRE,
-                MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.DISPLAY_NAME,
-                MediaStore.Audio.Media.RELATIVE_PATH,
-                MediaStore.MediaColumns.VOLUME_NAME,
-                MediaStore.Audio.Media.DATE_ADDED,
-                MediaStore.Audio.Media.DATE_MODIFIED,
-            )
-            try {
-                context.contentResolver.query(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
-                    null, null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
-                )?.use { cursor ->
-                    val id = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                    val title = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                    val artist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                    val album = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                    val genre = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.GENRE)
-                    val duration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                    val displayName = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-                    val path = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.RELATIVE_PATH)
-                    val volume = cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
-                    val dateAdded = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
-                    val dateModified = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
-                    while (cursor.moveToNext()) {
-                        val uri = ContentUris.withAppendedId(
-                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(id)
-                        )
-                        val name = cursor.getString(title)?.takeUnless { it == "<unknown>" || it.isBlank() }
-                            ?: cursor.getString(displayName) ?: "Аудиофайл"
-                        val folder = cursor.getString(path)?.trim('/') ?: ""
-                        val volumeName = if (volume >= 0) cursor.getString(volume) ?: "external_primary" else "external_primary"
-                        found[uri.toString()] = LocalSong(
-                            uri = uri,
-                            title = name,
-                            fileName = cursor.getString(displayName).orEmpty(),
-                            artist = cursor.getString(artist)?.takeUnless { it == "<unknown>" } ?: "",
-                            album = cursor.getString(album)?.takeUnless { it == "<unknown>" } ?: "",
-                            genre = cursor.getString(genre)?.takeUnless { it == "<unknown>" } ?: "",
-                            durationMs = cursor.getLong(duration).coerceAtLeast(0L),
-                            folder = folder,
-                            volume = volumeName,
-                            dateAdded = if (dateAdded >= 0) cursor.getLong(dateAdded) else 0L,
-                            dateModified = if (dateModified >= 0) cursor.getLong(dateModified) else 0L
-                        )
-                    }
+        val restrictedToDownloads = downloadsOnly || !hasAudioPermission()
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.GENRE,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.RELATIVE_PATH,
+            MediaStore.MediaColumns.VOLUME_NAME,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+        )
+        try {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
+                if (restrictedToDownloads) "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" else null,
+                if (restrictedToDownloads) arrayOf("${Downloader.DOWNLOAD_ROOT}/%") else null,
+                "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+            )?.use { cursor ->
+                val id = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val title = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val album = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val genre = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.GENRE)
+                val duration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val displayName = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val path = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.RELATIVE_PATH)
+                val volume = cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+                val dateAdded = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                val dateModified = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+                while (cursor.moveToNext()) {
+                    val uri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(id)
+                    )
+                    val name = cursor.getString(title)?.takeUnless { it == "<unknown>" || it.isBlank() }
+                        ?: cursor.getString(displayName) ?: "Аудиофайл"
+                    val folder = cursor.getString(path)?.trim('/') ?: ""
+                    val volumeName = if (volume >= 0) cursor.getString(volume) ?: "external_primary" else "external_primary"
+                    found[uri.toString()] = LocalSong(
+                        uri = uri,
+                        title = name,
+                        fileName = cursor.getString(displayName).orEmpty(),
+                        artist = cursor.getString(artist)?.takeUnless { it == "<unknown>" } ?: "",
+                        album = cursor.getString(album)?.takeUnless { it == "<unknown>" } ?: "",
+                        genre = cursor.getString(genre)?.takeUnless { it == "<unknown>" } ?: "",
+                        durationMs = cursor.getLong(duration).coerceAtLeast(0L),
+                        folder = folder,
+                        volume = volumeName,
+                        dateAdded = if (dateAdded >= 0) cursor.getLong(dateAdded) else 0L,
+                        dateModified = if (dateModified >= 0) cursor.getLong(dateModified) else 0L
+                    )
                 }
-            } catch (_: SecurityException) { /* The user may revoke access while scanning. */ }
+            }
+        } catch (e: SecurityException) {
+            if (downloadsOnly) throw e
+            // The user may revoke access while scanning.
         }
+        if (downloadsOnly) return found.values.sortedByDescending { it.dateAdded }
         for (value in strings("uris")) {
             if (value in found) continue
             try {

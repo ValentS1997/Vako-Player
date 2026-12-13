@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.net.Uri
+import android.util.LruCache
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.OutputStream
@@ -15,6 +16,14 @@ import java.io.OutputStream
  * переупаковать FLAC, вшить теги и сохранить в общую папку «Музыка».
  */
 class Downloader(private val context: Context) {
+
+    companion object {
+        val DOWNLOAD_ROOT = "${Environment.DIRECTORY_MUSIC}/MusicDownloader"
+    }
+
+    private val covers = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     data class Progress(
         val current: Int,
@@ -62,11 +71,15 @@ class Downloader(private val context: Context) {
             val header = temporary.inputStream().use { input ->
                 ByteArray(16).also { input.read(it) }
             }
-            val cover = try {
-                YandexMusic.coverUrl(track.coverUri)?.let {
-                    Http.getBytes(it, maxBytes = 4 * 1024 * 1024)
-                }
-            } catch (_: Exception) { null }
+            val cover by lazy {
+                try {
+                    YandexMusic.coverUrl(track.coverUri)?.let { url ->
+                        covers.get(url) ?: Http.getBytes(url, maxBytes = 4 * 1024 * 1024).also { bytes ->
+                            covers.put(url, bytes)
+                        }
+                    }
+                } catch (_: Exception) { null }
+            }
             val name = track.baseName()
             return when {
                 FlacRemux.isNativeFlac(header) ->
@@ -110,7 +123,7 @@ class Downloader(private val context: Context) {
     private fun saveToMusic(fileName: String, mime: String, playlistFolder: String?, write: (OutputStream) -> Unit): Result {
         val folder = playlistFolder?.map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }
             ?.joinToString("")?.trim()?.trim('.')?.take(80).orEmpty()
-        val subDir = if (playlistFolder == null) "MusicDownloader" else "MusicDownloader/${folder.ifBlank { "Плейлист" }}"
+        val relativePath = if (playlistFolder == null) DOWNLOAD_ROOT else "$DOWNLOAD_ROOT/${folder.ifBlank { "Плейлист" }}"
         var savedUri: Uri? = null
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -119,7 +132,7 @@ class Downloader(private val context: Context) {
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
                 put(
                     MediaStore.MediaColumns.RELATIVE_PATH,
-                    Environment.DIRECTORY_MUSIC + File.separator + subDir
+                    relativePath
                 )
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
@@ -145,7 +158,7 @@ class Downloader(private val context: Context) {
             @Suppress("DEPRECATION")
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-                subDir
+                relativePath.substringAfter('/')
             )
             if (!dir.exists() && !dir.mkdirs()) throw Exception("Не удалось создать папку загрузки")
             val file = File(dir, fileName)
