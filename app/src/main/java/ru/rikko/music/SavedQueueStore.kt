@@ -17,6 +17,11 @@ class SavedQueueStore(context: Context) {
         val history: List<Int> = emptyList()
     )
 
+    companion object {
+        private val currentWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
+        @Volatile private var currentSnapshot: Snapshot? = null
+    }
+
     private val prefs = context.getSharedPreferences("rikko_saved_queues", Context.MODE_PRIVATE)
 
     fun names(): List<String> = prefs.getAll().keys.filter { it != "@current" }
@@ -30,12 +35,17 @@ class SavedQueueStore(context: Context) {
     }
 
     fun saveCurrent(snapshot: Snapshot) {
-        prefs.edit().putString("@current", Codec.encode(snapshot)).apply()
+        currentSnapshot = snapshot
+        currentWriter.execute {
+            if (currentSnapshot !== snapshot) return@execute
+            val encoded = Codec.encode(snapshot)
+            if (currentSnapshot === snapshot) prefs.edit().putString("@current", encoded).apply()
+        }
     }
 
     fun load(name: String): Snapshot? = prefs.getString(name, null)?.let(Codec::decode)
 
-    fun loadCurrent(): Snapshot? = load("@current")
+    fun loadCurrent(): Snapshot? = currentSnapshot ?: load("@current")
 
     fun delete(name: String) {
         if (name != "@current") prefs.edit().remove(name).apply()

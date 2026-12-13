@@ -28,6 +28,8 @@ data class LocalSong(
 
 /** Local library index and user-defined organization. No audio data is copied. */
 class LibraryStore(private val context: Context) {
+    companion object { private val playlistLock = Any() }
+
     private val prefs = context.getSharedPreferences("rikko_local", Context.MODE_PRIVATE)
 
     fun audioPermission(): String = if (Build.VERSION.SDK_INT >= 33)
@@ -55,76 +57,82 @@ class LibraryStore(private val context: Context) {
     }
 
     /** Remove references after Android has deleted the underlying audio files. */
-    fun forgetUris(removed: Set<String>) {
-        if (removed.isEmpty()) return
+    fun forgetUris(removed: Set<String>): Unit = synchronized(playlistLock) {
+        if (removed.isEmpty()) return@synchronized
         listOf("uris", "recent", "favorites").forEach { key ->
             putStrings(key, strings(key).filterNot(removed::contains))
         }
         val playlists = playlistsJson()
         for (name in playlists.keys()) {
-            val remaining = playlistUris(name).filterNot(removed::contains)
+            val entries = playlists.optJSONArray(name) ?: JSONArray()
+            val remaining = (0 until entries.length()).map(entries::getString).filterNot(removed::contains)
             playlists.put(name, JSONArray(remaining))
         }
         prefs.edit().putString("playlists", playlists.toString()).apply()
     }
 
-    fun songs(): List<LocalSong> {
+    fun songs(downloadsOnly: Boolean = false): List<LocalSong> {
         val found = linkedMapOf<String, LocalSong>()
-        if (hasAudioPermission()) {
-            val projection = arrayOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.ALBUM,
-                MediaStore.Audio.Media.GENRE,
-                MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.DISPLAY_NAME,
-                MediaStore.Audio.Media.RELATIVE_PATH,
-                MediaStore.MediaColumns.VOLUME_NAME,
-                MediaStore.Audio.Media.DATE_ADDED,
-                MediaStore.Audio.Media.DATE_MODIFIED,
-            )
-            try {
-                context.contentResolver.query(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
-                    null, null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
-                )?.use { cursor ->
-                    val id = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                    val title = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                    val artist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                    val album = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                    val genre = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.GENRE)
-                    val duration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                    val displayName = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-                    val path = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.RELATIVE_PATH)
-                    val volume = cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
-                    val dateAdded = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
-                    val dateModified = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
-                    while (cursor.moveToNext()) {
-                        val uri = ContentUris.withAppendedId(
-                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(id)
-                        )
-                        val name = cursor.getString(title)?.takeUnless { it == "<unknown>" || it.isBlank() }
-                            ?: cursor.getString(displayName) ?: "Аудиофайл"
-                        val folder = cursor.getString(path)?.trim('/') ?: ""
-                        val volumeName = if (volume >= 0) cursor.getString(volume) ?: "external_primary" else "external_primary"
-                        found[uri.toString()] = LocalSong(
-                            uri = uri,
-                            title = name,
-                            fileName = cursor.getString(displayName).orEmpty(),
-                            artist = cursor.getString(artist)?.takeUnless { it == "<unknown>" } ?: "",
-                            album = cursor.getString(album)?.takeUnless { it == "<unknown>" } ?: "",
-                            genre = cursor.getString(genre)?.takeUnless { it == "<unknown>" } ?: "",
-                            durationMs = cursor.getLong(duration).coerceAtLeast(0L),
-                            folder = folder,
-                            volume = volumeName,
-                            dateAdded = if (dateAdded >= 0) cursor.getLong(dateAdded) else 0L,
-                            dateModified = if (dateModified >= 0) cursor.getLong(dateModified) else 0L
-                        )
-                    }
+        val restrictedToDownloads = downloadsOnly || !hasAudioPermission()
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.GENRE,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.RELATIVE_PATH,
+            MediaStore.MediaColumns.VOLUME_NAME,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+        )
+        try {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
+                if (restrictedToDownloads) "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" else null,
+                if (restrictedToDownloads) arrayOf("${Downloader.DOWNLOAD_ROOT}/%") else null,
+                "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+            )?.use { cursor ->
+                val id = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val title = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val album = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val genre = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.GENRE)
+                val duration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val displayName = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val path = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.RELATIVE_PATH)
+                val volume = cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+                val dateAdded = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                val dateModified = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+                while (cursor.moveToNext()) {
+                    val uri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(id)
+                    )
+                    val name = cursor.getString(title)?.takeUnless { it == "<unknown>" || it.isBlank() }
+                        ?: cursor.getString(displayName) ?: "Аудиофайл"
+                    val folder = cursor.getString(path)?.trim('/') ?: ""
+                    val volumeName = if (volume >= 0) cursor.getString(volume) ?: "external_primary" else "external_primary"
+                    found[uri.toString()] = LocalSong(
+                        uri = uri,
+                        title = name,
+                        fileName = cursor.getString(displayName).orEmpty(),
+                        artist = cursor.getString(artist)?.takeUnless { it == "<unknown>" } ?: "",
+                        album = cursor.getString(album)?.takeUnless { it == "<unknown>" } ?: "",
+                        genre = cursor.getString(genre)?.takeUnless { it == "<unknown>" } ?: "",
+                        durationMs = cursor.getLong(duration).coerceAtLeast(0L),
+                        folder = folder,
+                        volume = volumeName,
+                        dateAdded = if (dateAdded >= 0) cursor.getLong(dateAdded) else 0L,
+                        dateModified = if (dateModified >= 0) cursor.getLong(dateModified) else 0L
+                    )
                 }
-            } catch (_: SecurityException) { /* The user may revoke access while scanning. */ }
+            }
+        } catch (e: SecurityException) {
+            if (downloadsOnly) throw e
+            // The user may revoke access while scanning.
         }
+        if (downloadsOnly) return found.values.sortedByDescending { it.dateAdded }
         for (value in strings("uris")) {
             if (value in found) continue
             try {
@@ -178,54 +186,57 @@ class LibraryStore(private val context: Context) {
         return json.keys().asSequence().toList().sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
 
-    fun createPlaylist(name: String): Boolean {
+    fun createPlaylist(name: String): Boolean = synchronized(playlistLock) {
         val clean = name.trim()
-        if (clean.isEmpty()) return false
+        if (clean.isEmpty()) return@synchronized false
         val json = playlistsJson()
-        if (json.has(clean)) return false
+        if (json.has(clean)) return@synchronized false
         json.put(clean, JSONArray())
         prefs.edit().putString("playlists", json.toString()).apply()
-        return true
+        return@synchronized true
     }
 
-    fun importPlaylist(name: String, uris: List<String>): Boolean {
-        val clean = name.trim()
-        if (clean.isEmpty()) return false
-        val json = playlistsJson()
-        if (json.has(clean)) return false
-        json.put(clean, JSONArray(uris.distinct()))
-        prefs.edit().putString("playlists", json.toString()).apply()
-        return true
+    internal fun importPlaylists(entries: List<PlaylistBackup.Playlist>): Int = synchronized(playlistLock) {
+        if (entries.isEmpty()) return@synchronized 0
+        val root = playlistsJson()
+        val names = root.keys().asSequence().toMutableSet()
+        for (entry in entries) {
+            val name = PlaylistBackup.importedName(entry.name, names)
+            root.put(name, JSONArray(entry.items.distinct()))
+            names.add(name)
+        }
+        prefs.edit().putString("playlists", root.toString()).apply()
+        entries.size
     }
 
-    fun createPlaylistFromSongs(name: String, songs: List<LocalSong>): Boolean {
+    fun createPlaylistFromSongs(name: String, songs: List<LocalSong>): Boolean = synchronized(playlistLock) {
         val clean = name.trim()
-        if (clean.isEmpty() || songs.isEmpty()) return false
+        if (clean.isEmpty() || songs.isEmpty()) return@synchronized false
         val json = playlistsJson()
-        if (json.has(clean)) return false
+        if (json.has(clean)) return@synchronized false
         json.put(clean, JSONArray(songs.map { it.uri.toString() }.distinct()))
         prefs.edit().putString("playlists", json.toString()).apply()
-        return true
+        return@synchronized true
     }
 
-    fun addManyToPlaylist(name: String, songs: List<LocalSong>) {
+    fun addManyToPlaylist(name: String, songs: List<LocalSong>): Unit = synchronized(playlistLock) {
         val json = playlistsJson()
-        if (!json.has(name)) return
+        if (!json.has(name)) return@synchronized
         val values = (playlistUris(name) + songs.map { it.uri.toString() }).distinct()
         json.put(name, JSONArray(values))
         prefs.edit().putString("playlists", json.toString()).apply()
     }
 
-    fun renamePlaylist(oldName: String, newName: String): Boolean {
+    fun renamePlaylist(oldName: String, newName: String): Boolean = synchronized(playlistLock) {
         val clean = newName.trim()
-        if (clean.isEmpty() || clean == oldName) return false
+        if (clean.isEmpty() || clean == oldName) return@synchronized false
         val json = playlistsJson()
-        if (!json.has(oldName) || json.has(clean)) return false
+        if (!json.has(oldName) || json.has(clean)) return@synchronized false
         val tracks = json.optJSONArray(oldName) ?: JSONArray()
         json.remove(oldName)
         json.put(clean, tracks)
         prefs.edit().putString("playlists", json.toString()).apply()
-        return true
+        return@synchronized true
     }
 
     fun playlistUris(name: String): List<String> {
@@ -233,7 +244,7 @@ class LibraryStore(private val context: Context) {
         return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
     }
 
-    fun addToPlaylist(name: String, uri: Uri) {
+    fun addToPlaylist(name: String, uri: Uri): Unit = synchronized(playlistLock) {
         val json = playlistsJson()
         val tracks = playlistUris(name).toMutableList()
         if (uri.toString() !in tracks) tracks += uri.toString()
@@ -241,24 +252,24 @@ class LibraryStore(private val context: Context) {
         prefs.edit().putString("playlists", json.toString()).apply()
     }
 
-    fun removeFromPlaylist(name: String, uri: Uri) {
+    fun removeFromPlaylist(name: String, uri: Uri): Unit = synchronized(playlistLock) {
         val json = playlistsJson()
         json.put(name, JSONArray(playlistUris(name).filterNot { it == uri.toString() }))
         prefs.edit().putString("playlists", json.toString()).apply()
     }
 
-    fun moveInPlaylist(name: String, uri: Uri, direction: Int) {
+    fun moveInPlaylist(name: String, uri: Uri, direction: Int): Unit = synchronized(playlistLock) {
         val tracks = playlistUris(name).toMutableList()
         val from = tracks.indexOf(uri.toString())
         val to = from + direction
-        if (from < 0 || to !in tracks.indices) return
+        if (from < 0 || to !in tracks.indices) return@synchronized
         java.util.Collections.swap(tracks, from, to)
         val json = playlistsJson()
         json.put(name, JSONArray(tracks))
         prefs.edit().putString("playlists", json.toString()).apply()
     }
 
-    fun deletePlaylist(name: String) {
+    fun deletePlaylist(name: String): Unit = synchronized(playlistLock) {
         val json = playlistsJson()
         json.remove(name)
         prefs.edit().putString("playlists", json.toString()).apply()

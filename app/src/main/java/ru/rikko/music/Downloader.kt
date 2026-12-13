@@ -2,10 +2,10 @@ package ru.rikko.music
 
 import android.content.ContentValues
 import android.content.Context
-import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.net.Uri
+import android.util.LruCache
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.OutputStream
@@ -16,13 +16,13 @@ import java.io.OutputStream
  */
 class Downloader(private val context: Context) {
 
-    data class Progress(
-        val current: Int,
-        val total: Int,
-        val title: String,
-        val bytes: Long = 0,
-        val totalBytes: Long = 0,
-    )
+    companion object {
+        val DOWNLOAD_ROOT = "${Environment.DIRECTORY_MUSIC}/MusicDownloader"
+    }
+
+    private val covers = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     data class Result(val fileName: String, val format: String, val uri: Uri? = null)
 
@@ -62,11 +62,15 @@ class Downloader(private val context: Context) {
             val header = temporary.inputStream().use { input ->
                 ByteArray(16).also { input.read(it) }
             }
-            val cover = try {
-                YandexMusic.coverUrl(track.coverUri)?.let {
-                    Http.getBytes(it, maxBytes = 4 * 1024 * 1024)
-                }
-            } catch (_: Exception) { null }
+            val cover by lazy {
+                try {
+                    YandexMusic.coverUrl(track.coverUri)?.let { url ->
+                        covers.get(url) ?: Http.getBytes(url, maxBytes = 4 * 1024 * 1024).also { bytes ->
+                            covers.put(url, bytes)
+                        }
+                    }
+                } catch (_: Exception) { null }
+            }
             val name = track.baseName()
             return when {
                 FlacRemux.isNativeFlac(header) ->
@@ -110,52 +114,33 @@ class Downloader(private val context: Context) {
     private fun saveToMusic(fileName: String, mime: String, playlistFolder: String?, write: (OutputStream) -> Unit): Result {
         val folder = playlistFolder?.map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }
             ?.joinToString("")?.trim()?.trim('.')?.take(80).orEmpty()
-        val subDir = if (playlistFolder == null) "MusicDownloader" else "MusicDownloader/${folder.ifBlank { "Плейлист" }}"
-        var savedUri: Uri? = null
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(
-                    MediaStore.MediaColumns.RELATIVE_PATH,
-                    Environment.DIRECTORY_MUSIC + File.separator + subDir
-                )
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw Exception("Не удалось создать файл в папке «Музыка»")
-            savedUri = uri
-            try {
-                val out = resolver.openOutputStream(uri) ?: throw Exception("Не удалось записать файл")
-                BufferedOutputStream(out, 256 * 1024).use(write)
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                if (resolver.update(uri, values, null, null) != 1)
-                    throw Exception("Не удалось завершить сохранение файла")
-            } catch (e: Throwable) {
-                // Ошибка записи и ошибка публикации одинаково требуют очистки.
-                try { resolver.delete(uri, null, null) } catch (cleanup: Exception) {
-                    e.addSuppressed(cleanup)
-                }
-                throw e
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-                subDir
+        val relativePath = if (playlistFolder == null) DOWNLOAD_ROOT else "$DOWNLOAD_ROOT/${folder.ifBlank { "Плейлист" }}"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                relativePath
             )
-            if (!dir.exists() && !dir.mkdirs()) throw Exception("Не удалось создать папку загрузки")
-            val file = File(dir, fileName)
-            try {
-                BufferedOutputStream(file.outputStream(), 256 * 1024).use(write)
-            } catch (e: Throwable) {
-                file.delete()
-                throw e
-            }
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        return Result(fileName, fileName.substringAfterLast('.'), savedUri)
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw Exception("Не удалось создать файл в папке «Музыка»")
+        try {
+            val out = resolver.openOutputStream(uri) ?: throw Exception("Не удалось записать файл")
+            BufferedOutputStream(out, 256 * 1024).use(write)
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            if (resolver.update(uri, values, null, null) != 1)
+                throw Exception("Не удалось завершить сохранение файла")
+        } catch (e: Throwable) {
+            // Ошибка записи и ошибка публикации одинаково требуют очистки.
+            try { resolver.delete(uri, null, null) } catch (cleanup: Exception) {
+                e.addSuppressed(cleanup)
+            }
+            throw e
+        }
+        return Result(fileName, fileName.substringAfterLast('.'), uri)
     }
 }

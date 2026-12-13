@@ -11,8 +11,8 @@ android {
         minSdk = 29
         targetSdk = 34
         // Keep a monotonically increasing code so existing test installations can upgrade.
-        versionCode = 22
-        versionName = "0.0.4"
+        versionCode = 23
+        versionName = "0.0.5"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

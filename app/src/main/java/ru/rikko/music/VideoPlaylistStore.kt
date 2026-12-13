@@ -7,6 +7,8 @@ import org.json.JSONObject
 data class VideoPlaylist(val name: String, val items: List<String>)
 
 class VideoPlaylistStore(context: Context) {
+    companion object { private val playlistLock = Any() }
+
     private val preferences = context.getSharedPreferences("vako_video_playlists", Context.MODE_PRIVATE)
 
     fun all(): List<VideoPlaylist> = runCatching {
@@ -19,7 +21,7 @@ class VideoPlaylistStore(context: Context) {
 
     fun get(name: String): VideoPlaylist? = all().firstOrNull { it.name == name }
 
-    fun create(name: String, items: List<String> = emptyList()) {
+    fun create(name: String, items: List<String> = emptyList()): Unit = synchronized(playlistLock) {
         val clean = validName(name)
         require(get(clean) == null) { "Плейлист с таким названием уже есть" }
         put(clean, items)
@@ -29,17 +31,17 @@ class VideoPlaylistStore(context: Context) {
         root.put(name, JSONArray(items.distinct()))
     }
 
-    fun add(name: String, items: List<String>) {
+    fun add(name: String, items: List<String>): Unit = synchronized(playlistLock) {
         val old = requireNotNull(get(name)) { "Плейлист не найден" }
         put(name, old.items + items)
     }
 
-    fun remove(name: String, uri: String) {
+    fun remove(name: String, uri: String): Unit = synchronized(playlistLock) {
         val old = requireNotNull(get(name)) { "Плейлист не найден" }
         put(name, old.items.filterNot { it == uri })
     }
 
-    fun rename(oldName: String, newName: String) {
+    fun rename(oldName: String, newName: String): Unit = synchronized(playlistLock) {
         val old = requireNotNull(get(oldName)) { "Плейлист не найден" }
         val clean = validName(newName)
         require(clean == oldName || get(clean) == null) { "Плейлист с таким названием уже есть" }
@@ -48,7 +50,7 @@ class VideoPlaylistStore(context: Context) {
 
     fun delete(name: String) = edit { it.remove(name) }
 
-    fun move(name: String, uri: String, offset: Int) {
+    fun move(name: String, uri: String, offset: Int): Unit = synchronized(playlistLock) {
         val old = requireNotNull(get(name)) { "Плейлист не найден" }
         val items = old.items.toMutableList()
         val index = items.indexOf(uri)
@@ -63,7 +65,20 @@ class VideoPlaylistStore(context: Context) {
         require(it.isNotEmpty()) { "Введите название плейлиста" }
     }
 
-    private inline fun edit(change: (JSONObject) -> Unit) {
+    internal fun importPlaylists(entries: List<PlaylistBackup.Playlist>): Int {
+        if (entries.isEmpty()) return 0
+        edit { root ->
+            val names = root.keys().asSequence().toMutableSet()
+            for (entry in entries) {
+                val name = PlaylistBackup.importedName(entry.name, names)
+                root.put(name, JSONArray(entry.items.distinct()))
+                names.add(name)
+            }
+        }
+        return entries.size
+    }
+
+    private inline fun edit(change: (JSONObject) -> Unit): Unit = synchronized(playlistLock) {
         val root = runCatching { JSONObject(preferences.getString("playlists", "{}") ?: "{}") }.getOrDefault(JSONObject())
         change(root)
         preferences.edit().putString("playlists", root.toString()).apply()

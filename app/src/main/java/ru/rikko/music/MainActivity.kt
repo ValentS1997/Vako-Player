@@ -11,9 +11,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.app.RecoverableSecurityException
 import android.media.MediaPlayer
-import android.media.MediaMetadataRetriever
 import android.media.audiofx.Equalizer
-import android.graphics.BitmapFactory
 import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Bundle
@@ -256,6 +254,7 @@ class MainActivity : ComponentActivity() {
     private var searchResultsBeforeArtist = emptyList<Track>()
     private var playlist by mutableStateOf<List<Track>>(emptyList())
     private var localSongs by mutableStateOf<List<LocalSong>>(emptyList())
+    private val localFolderTree by androidx.compose.runtime.derivedStateOf { buildFolderTree(localSongs) }
     private var recentUris by mutableStateOf<List<String>>(emptyList())
     private var mostPlayed by mutableStateOf<List<PlaybackStats>>(emptyList())
     private var playlistNames by mutableStateOf<List<String>>(emptyList())
@@ -288,8 +287,6 @@ class MainActivity : ComponentActivity() {
     private var libraryRevision by mutableStateOf(0)
     private var scanning by mutableStateOf(false)
     private var busy by mutableStateOf(false)
-    private var downloading by mutableStateOf(false)
-    private var progress by mutableStateOf(0f)
     private var status by mutableStateOf("")
     private var queueFeedback by mutableStateOf<Pair<Long, String>?>(null)
     private var checkingUpdate by mutableStateOf(false)
@@ -312,7 +309,10 @@ class MainActivity : ComponentActivity() {
     private var showQueue by mutableStateOf(false)
     private var showSound by mutableStateOf(false)
     private var selectedLocalUris by mutableStateOf<Set<String>>(emptySet())
+    private var selectedLocalFolders by mutableStateOf<Set<String>>(emptySet())
+    private var selectedLocalPlaylists by mutableStateOf<Set<String>>(emptySet())
     private var selectedRemoteTracks by mutableStateOf<List<Track>>(emptyList())
+    private var selectedRemotePlaylists by mutableStateOf<Set<String>>(emptySet())
     private var playlistPickerTracks by mutableStateOf<List<Track>>(emptyList())
     private var localPlaylistPickerSongs by mutableStateOf<List<LocalSong>>(emptyList())
     private var playlistSearch by mutableStateOf("")
@@ -323,10 +323,7 @@ class MainActivity : ComponentActivity() {
     private var shuffleRemaining = mutableListOf<Int>()
     private var shuffleHistory = mutableListOf<Int>()
     private var playbackGeneration = 0
-    private var bulkDownloading by mutableStateOf(false)
-    private var bulkDone by mutableStateOf(0)
-    private var bulkTotal by mutableStateOf(0)
-    @Volatile private var cancelBulk = false
+    private val downloading by androidx.compose.runtime.derivedStateOf { MusicDownloadService.state.running }
     private var visualizer: Visualizer? = null
     private var visualizerVisible by mutableStateOf(false)
     private var visualizerStyle by mutableStateOf(0)
@@ -338,6 +335,9 @@ class MainActivity : ComponentActivity() {
     private var pendingExternalAudio: LocalSong? = null
     private val player: MediaPlayer? get() = playbackService?.player
     private val playbackListener = object : PlaybackService.Listener {
+        override fun onArtworkChanged(bitmap: android.graphics.Bitmap?) {
+            cover = bitmap?.asImageBitmap()
+        }
         override fun onPrepared(duration: Int) {
             prepared = true
             durationMs = duration
@@ -345,6 +345,8 @@ class MainActivity : ComponentActivity() {
             if (eqEnabled) startEqualizer()
             status = ""
             if (visualizerVisible || miniSpectrumEnabled) startVisualizer()
+        }
+        override fun onStatsChanged() {
             if (libraryView == 8) refreshMostPlayed()
         }
         override fun onCompletion() {
@@ -355,7 +357,13 @@ class MainActivity : ComponentActivity() {
                 playing = true
             } else nextTrack(automatic = true)
         }
-        override fun onError() { playing = false; status = "Ошибка воспроизведения" }
+        override fun onError() {
+            playing = false
+            prepared = false
+            currentPositionMs = 0
+            durationMs = 0
+            status = "Ошибка воспроизведения"
+        }
         override fun onPlayRequest() {
             if (queue.isNotEmpty()) playQueueItem()
         }
@@ -387,6 +395,7 @@ class MainActivity : ComponentActivity() {
             val service = (binder as? PlaybackService.LocalBinder)?.service ?: return
             playbackService = service
             service.listener = playbackListener
+            playbackListener.onArtworkChanged(service.albumArt)
             audioSpeed = service.audioSpeed
             audioPitch = service.audioPitch
             audioBalance = service.audioBalance
@@ -461,19 +470,9 @@ class MainActivity : ComponentActivity() {
                     }
                 } ?: error("Не удалось открыть файл")
                 val data = PlaylistBackup.decode(bytes.toString(Charsets.UTF_8.name()))
-                val audioNames = libraryStore.playlistNames().toMutableSet()
-                val videoStore = VideoPlaylistStore(this)
-                val videoNames = videoStore.all().map { it.name }.toMutableSet()
-                data.audio.forEach { entry ->
-                    val name = PlaylistBackup.importedName(entry.name, audioNames)
-                    if (libraryStore.importPlaylist(name, entry.items)) audioNames.add(name)
-                }
-                data.video.forEach { entry ->
-                    val name = PlaylistBackup.importedName(entry.name, videoNames)
-                    videoStore.create(name, entry.items)
-                    videoNames.add(name)
-                }
-                "Импортировано: ${data.audio.size} аудио и ${data.video.size} видео плейлистов"
+                val audioCount = libraryStore.importPlaylists(data.audio)
+                val videoCount = VideoPlaylistStore(this).importPlaylists(data.video)
+                "Импортировано: $audioCount аудио и $videoCount видео плейлистов"
             }
             postIfActive {
                 playlistBackupStatus = result.getOrElse { "Ошибка импорта: ${it.message}" }
@@ -481,6 +480,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private val downloadNotificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> downloadNotificationsAllowed = granted }
+
+    private var downloadNotificationsAllowed by mutableStateOf(false)
 
     private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) refreshLibrary() else status = "Доступ к аудио не предоставлен; выбранные файлы всё равно доступны"
@@ -621,6 +626,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onPostResume() {
         super.onPostResume()
+        downloadNotificationsAllowed = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+            this, Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
         if ((visualizerVisible || miniSpectrumEnabled) && prepared && visualizer == null &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startVisualizer()
@@ -639,6 +647,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun acceptSharedLink(intent: Intent?) {
+        if (intent?.action == MusicDownloadService.OPEN_DOWNLOADS && yandexEnabled) {
+            activeTab = 1
+            remoteView = 4
+            showNowPlaying = false
+            return
+        }
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
             val uri = intent.data!!
             val name = runCatching {
@@ -747,7 +761,7 @@ class MainActivity : ComponentActivity() {
         val current = restored[queueIndex]
         currentTitle = playbackService?.title?.takeIf { activePlayback } ?: when (current) { is QueueItem.Local -> current.song.title; is QueueItem.Remote -> current.track.title }
         currentArtist = playbackService?.artist?.takeIf { activePlayback } ?: when (current) { is QueueItem.Local -> current.song.artist; is QueueItem.Remote -> current.track.artist }
-        cover = null
+        cover = if (activePlayback) playbackService?.albumArt?.asImageBitmap() else null
         currentPositionMs = if (activePlayback) player?.currentPosition ?: 0 else 0
         durationMs = if (prepared) player?.duration ?: 0 else 0
         repeatMode = snapshot.repeatMode
@@ -846,6 +860,31 @@ class MainActivity : ComponentActivity() {
                 postIfActive { remotePlaylistTracks = tracks; busy = false; status = "Треков: ${tracks.size}" }
             } catch (e: Exception) {
                 postIfActive { busy = false; status = "Не удалось открыть плейлист: ${e.message ?: "ошибка"}" }
+            }
+        }
+    }
+
+    private fun playSelectedRemotePlaylists() {
+        if (busy || token.isBlank()) return
+        val chosen = ownPlaylists.filter { it.kind in selectedRemotePlaylists }
+        if (chosen.isEmpty()) return
+        busy = true
+        status = "Собираем очередь из ${chosen.size} плейлистов…"
+        backgroundTask(onRejected = { busy = false }) {
+            try {
+                val tracks = chosen.flatMap { MusicRepository.playlistTracks(it, token) }
+                    .distinctBy(::trackKey)
+                postIfActive {
+                    busy = false
+                    selectedRemotePlaylists = emptySet()
+                    if (tracks.isEmpty()) status = "В выбранных плейлистах нет доступных треков"
+                    else {
+                        playRemote(tracks.first(), tracks)
+                        status = "Очередь: ${tracks.size} треков из ${chosen.size} плейлистов"
+                    }
+                }
+            } catch (e: Exception) {
+                postIfActive { busy = false; status = "Не удалось собрать плейлисты: ${e.message ?: "ошибка"}" }
             }
         }
     }
@@ -1228,60 +1267,27 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(intent, "Отправить аудиофайл"))
     }
 
-    private fun chooseDestination(): List<FolderNode> = buildFolderTree(localSongs).let { root ->
+    private fun chooseDestination(): List<FolderNode> = localFolderTree.let { root ->
         fun collect(node: FolderNode): List<FolderNode> = listOf(node) + node.children.values.flatMap(::collect)
         collect(root).filter { it.key.isNotEmpty() }
     }
 
     private fun downloadOwnPlaylist() {
-        val item = selectedRemotePlaylist ?: return
-        downloadTracks(remotePlaylistTracks, item.title, item.title)
+        selectedRemotePlaylist?.let(::downloadOwnPlaylist)
     }
 
     private fun downloadOwnPlaylist(item: MusicRepository.UserPlaylist) {
-        if (busy || bulkDownloading) return
-        busy = true
-        status = "Загружаем треки «${item.title}»…"
-        backgroundTask(onRejected = { busy = false }) {
-            try {
-                val tracks = MusicRepository.playlistTracks(item, token)
-                postIfActive {
-                    busy = false
-                    if (tracks.isEmpty()) status = "Плейлист «${item.title}» пуст"
-                    else downloadTracks(tracks, item.title, item.title)
-                }
-            } catch (e: Exception) {
-                postIfActive { busy = false; status = "Не удалось загрузить плейлист: ${e.message ?: "ошибка"}" }
-            }
-        }
+        startPlaylistDownloads(listOf(item))
     }
 
-    private fun downloadTracks(tracks: List<Track>, title: String, playlistFolder: String? = null) {
-        if (tracks.isEmpty() || bulkDownloading) return
-        bulkDownloading = true
-        cancelBulk = false
-        bulkDone = 0
-        bulkTotal = tracks.size
-        status = "Скачиваем «$title»: 0/${tracks.size}"
-        backgroundTask(onRejected = { bulkDownloading = false }) {
-            var failed = 0
-            val downloader = Downloader(this)
-            for ((index, track) in tracks.withIndex()) {
-                if (cancelBulk) break
-                try {
-                    val result = downloader.downloadTrack(track, token, downloadQuality, wantNativeFlac = true,
-                        wantLyrics = false, playlistFolder = playlistFolder)
-                    result.uri?.let(libraryStore::addUri)
-                } catch (_: Exception) { failed++ }
-                postIfActive { bulkDone = index + 1; status = "Скачиваем «$title»: $bulkDone/${tracks.size}" }
-            }
-            postIfActive {
-                bulkDownloading = false
-                status = if (cancelBulk) "Загрузка остановлена: $bulkDone/${tracks.size}, ошибок: $failed"
-                else "Загрузка завершена: ${tracks.size - failed}/${tracks.size}, ошибок: $failed"
-                refreshLibrary()
-            }
-        }
+    private fun startPlaylistDownloads(items: List<MusicRepository.UserPlaylist>): Boolean {
+        if (token.isBlank()) { status = "Подключите аккаунт"; return false }
+        return MusicDownloadService.start(this, token, downloadQuality, playlists = items)
+    }
+
+    private fun downloadTracks(tracks: List<Track>, playlistFolder: String? = null) {
+        if (token.isBlank()) { status = "Подключите аккаунт"; return }
+        MusicDownloadService.start(this, token, downloadQuality, tracks = tracks, folder = playlistFolder)
     }
 
     private fun playRemote(track: Track, source: List<Track> = results) {
@@ -1323,7 +1329,6 @@ class MainActivity : ComponentActivity() {
         currentPositionMs = 0
         durationMs = 0
         cover = null
-        loadCover(item, generation)
         when (item) {
             is QueueItem.Local -> {
                 currentTitle = item.song.title
@@ -1469,6 +1474,11 @@ class MainActivity : ComponentActivity() {
         resetShuffleOrder()
     }
 
+    private fun folderComparator(): Comparator<FolderNode> {
+        val comparator = compareBy<FolderNode, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
+        return if (sortDescending) comparator.reversed() else comparator
+    }
+
     private fun sortedSongs(songs: List<LocalSong>): List<LocalSong> {
         val comparator = when (sortMode) {
             1 -> compareBy<LocalSong> { it.artist.lowercase() }.thenBy { it.title.lowercase() }
@@ -1476,28 +1486,6 @@ class MainActivity : ComponentActivity() {
             else -> compareBy<LocalSong> { it.title.lowercase() }
         }
         return songs.sortedWith(if (sortDescending) comparator.reversed() else comparator)
-    }
-
-    private fun loadCover(item: QueueItem, generation: Int) {
-        backgroundTask {
-            val image = try {
-                val bytes = when (item) {
-                    is QueueItem.Local -> {
-                        val retriever = MediaMetadataRetriever()
-                        try { retriever.setDataSource(this, item.song.uri); retriever.embeddedPicture }
-                        finally { retriever.release() }
-                    }
-                    is QueueItem.Remote -> YandexMusic.coverUrl(item.track.coverUri, "300x300")?.let {
-                        Http.getBytes(it, maxBytes = 4 * 1024 * 1024)
-                    }
-                }
-                bytes?.let {
-                    BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inSampleSize = 2 })
-                        ?.asImageBitmap()
-                }
-            } catch (_: Exception) { null }
-            postIfActive { if (generation == playbackGeneration) cover = image }
-        }
     }
 
     private fun startEqualizer() {
@@ -1623,31 +1611,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun download(track: Track) {
-        if (downloading || bulkDownloading) return
-        if (token.isBlank()) { status = "Подключите аккаунт"; activeTab = 3; return }
-        downloading = true
-        progress = 0f
-        status = "Скачиваем: ${track.title}"
-        backgroundTask(onRejected = { downloading = false }) {
-            try {
-                val result = Downloader(this).downloadTrack(
-                    track, token, downloadQuality, wantNativeFlac = true, wantLyrics = false
-                ) { bytes, total ->
-                    if (total > 0) postIfActive { progress = (bytes.toFloat() / total).coerceIn(0f, 1f) }
-                }
-                postIfActive {
-                    result.uri?.let { uri ->
-                        libraryStore.addUri(uri)
-                        refreshLibrary()
-                    }
-                    status = "Сохранено в Музыка/MusicDownloader: ${result.fileName}"
-                    downloading = false
-                    progress = 0f
-                }
-            } catch (e: Exception) {
-                postIfActive { status = "Ошибка загрузки: ${e.message ?: "неизвестная ошибка"}"; downloading = false; progress = 0f }
-            }
-        }
+        downloadTracks(listOf(track))
     }
 
     override fun onDestroy() {
@@ -1677,6 +1641,10 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(showNowPlaying, visualizerVisible) {
             if (showNowPlaying && visualizerVisible && prepared && visualizer == null) startVisualizer()
         }
+        val downloadRevision = MusicDownloadService.state.libraryRevision
+        LaunchedEffect(downloadRevision) {
+            if (downloadRevision > 0) refreshLibrary()
+        }
         LaunchedEffect(selectedFolder) { appPreferences.setString("last_music_folder", selectedFolder) }
         LaunchedEffect(autoHideNavigation, navigationVisible, navigationTick, showNowPlaying) {
             if (NavigationBehavior.shouldAutoHide(autoHideNavigation, navigationVisible, showNowPlaying)) {
@@ -1686,7 +1654,7 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(localSongs) {
             if (localSongs.isNotEmpty() && selectedFolder.isNotEmpty()) {
-                val root = buildFolderTree(localSongs)
+                val root = localFolderTree
                 var path = selectedFolder
                 while (path.isNotEmpty() && root.find(path) == null) path = path.substringBeforeLast('/', "")
                 if (path != selectedFolder) selectedFolder = path
@@ -1703,7 +1671,7 @@ class MainActivity : ComponentActivity() {
                 val snapshot = queueSnapshot()
                 playbackService?.setQueueCapabilities(QueueNavigator.previous(snapshot) != null,
                     QueueNavigator.next(snapshot, false, { 0 }) != null)
-                withContext(Dispatchers.IO) { savedQueueStore.saveCurrent(snapshot) }
+                savedQueueStore.saveCurrent(snapshot)
             }
         }
         LaunchedEffect(currentTitle) {
@@ -1963,6 +1931,9 @@ class MainActivity : ComponentActivity() {
             showQueue || showSound -> { showQueue = false; showSound = false }
             activeTab == 3 && settingsPage != 0 -> settingsPage = if (settingsPage == 7) 4 else 0
             selectedLocalUris.isNotEmpty() -> selectedLocalUris = emptySet()
+            selectedLocalFolders.isNotEmpty() -> selectedLocalFolders = emptySet()
+            selectedLocalPlaylists.isNotEmpty() -> selectedLocalPlaylists = emptySet()
+            activeTab == 1 && remoteView == 1 && selectedRemotePlaylists.isNotEmpty() -> selectedRemotePlaylists = emptySet()
             selectedRemoteTracks.isNotEmpty() -> selectedRemoteTracks = emptyList()
             activeTab == 0 && libraryView == 2 && selectedFolder.isNotEmpty() -> {
                 selectedFolder = selectedFolder.substringBeforeLast('/', "")
@@ -1976,6 +1947,7 @@ class MainActivity : ComponentActivity() {
                 selectedBrowseGroup = ""
             }
             activeTab == 0 && localFilter.isNotEmpty() -> localFilter = ""
+            activeTab == 1 && remoteView == 4 -> remoteView = 1
             activeTab == 1 && showLikedTracks -> showLikedTracks = false
             activeTab == 1 && selectedAutoCollection != null -> selectedAutoCollection = null
             activeTab == 1 && selectedRemotePlaylist != null -> {
@@ -2129,7 +2101,7 @@ class MainActivity : ComponentActivity() {
                     val edits = if (song != null) listOf(MediaEdits.renameFile(contentResolver, song, editName))
                         else {
                             val current = folder ?: return@TextButton
-                            val sibling = buildFolderTree(localSongs).find(current.key.substringBeforeLast('/'))
+                            val sibling = localFolderTree.find(current.key.substringBeforeLast('/'))
                             require(sibling?.children?.containsKey(editName.trim()) != true) { "Папка с таким названием уже существует" }
                             MediaEdits.renameFolder(current, editName)
                         }
@@ -2206,21 +2178,124 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun YandexScreen() {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Поиск", "Мои плейлисты", "По ссылке", "Автоподборки").forEachIndexed { index, label ->
+            listOf(0 to "Поиск", 1 to "Мои плейлисты", 4 to "Загрузки", 2 to "По ссылке", 3 to "Автоподборки").forEach { (index, label) ->
                 VakoChip(label, remoteView == index, onClick = {
                     remoteView = index
+                    selectedRemotePlaylists = emptySet()
                     selectedRemoteTracks = emptyList()
                     if (index == 1 && ownPlaylists.isEmpty() && !busy) loadOwnPlaylists()
                 })
             }
         }
         Spacer(Modifier.height(8.dp))
+        DownloadStatus()
         if (selectedRemoteTracks.isNotEmpty()) RemoteSelectionBar()
         when (remoteView) {
             0 -> SearchScreen()
             1 -> OwnPlaylistsScreen()
             2 -> YandexLinkScreen()
+            4 -> DownloadsScreen()
             else -> AutoCollectionsScreen()
+        }
+    }
+
+    @Composable
+    private fun DownloadStatus() {
+        val state = MusicDownloadService.state
+        if (state.message.isEmpty()) return
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(state.message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            if (state.running) {
+                ActionIcon(VakoIcon.CLOSE, "Остановить загрузку", { MusicDownloadService.cancel(this@MainActivity) })
+            }
+            if (remoteView != 4) ActionIcon(VakoIcon.FOLDER, "Открыть загрузки", { remoteView = 4 })
+        }
+        if (state.canRetry && token.isNotBlank()) {
+            TextButton(onClick = { MusicDownloadService.retry(this, token, downloadQuality) }) {
+                Text("Повторить ошибки")
+            }
+        }
+        if (state.running) {
+            if (state.total > 0) LinearProgressIndicator(
+                progress = { (state.done + state.trackProgress) / state.total }, modifier = Modifier.fillMaxWidth()
+            ) else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
+
+    @Composable
+    private fun DownloadsScreen() {
+        val revision = MusicDownloadService.state.libraryRevision
+        var refresh by remember { mutableStateOf(0) }
+        var songs by remember { mutableStateOf<List<LocalSong>?>(null) }
+        var openedFolder by remember { mutableStateOf<String?>(null) }
+        var error by remember { mutableStateOf(false) }
+        val root = Downloader.DOWNLOAD_ROOT
+        LaunchedEffect(revision, refresh) {
+            error = false
+            try {
+                songs = withContext(Dispatchers.IO) { libraryStore.songs(downloadsOnly = true) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = true
+            }
+        }
+        BackHandler(enabled = openedFolder != null) { openedFolder = null }
+        VakoSectionHeader("Загрузки") {
+            if (openedFolder != null) ActionIcon(VakoIcon.BACK, "К папкам загрузок", { openedFolder = null })
+            ActionIcon(VakoIcon.REFRESH, "Обновить загрузки", { refresh++ })
+            if (Build.VERSION.SDK_INT >= 33 && !downloadNotificationsAllowed) {
+                var menuOpen by remember { mutableStateOf(false) }
+                Box {
+                    ActionIcon(VakoIcon.MORE, "Настройки загрузок", { menuOpen = true })
+                    DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Включить уведомления о загрузках") }, onClick = {
+                            menuOpen = false
+                            downloadNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        })
+                    }
+                }
+            }
+        }
+        val path = openedFolder ?: root
+        Text(path, style = MaterialTheme.typography.bodySmall)
+        val byFolder = remember(songs) { songs.orEmpty().groupBy { it.folder } }
+        val visible = byFolder[path].orEmpty()
+        if (error) Text("Не удалось прочитать загрузки")
+        else if (songs == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        else if (songs.orEmpty().isEmpty() || (openedFolder != null && visible.isEmpty())) Text("Здесь пока нет файлов")
+        LazyColumn {
+            if (openedFolder == null) {
+                items(byFolder.keys.filter { it != root }.sorted(), key = { it }) { folder ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clickable { openedFolder = folder }.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        VakoVector(VakoIcon.FOLDER, null, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
+                        Text(folder.removePrefix("$root/"), modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+                        Text(trackCountLabel(byFolder[folder].orEmpty().size), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            items(visible, key = { it.uri.toString() }) { song ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable { playLocal(song, visible) }.padding(8.dp)) {
+                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(song.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Box {
+                        var menuOpen by remember { mutableStateOf(false) }
+                        ActionIcon(VakoIcon.MORE, "Действия с ${song.title}", { menuOpen = true })
+                        DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Сведения о файле") }, onClick = {
+                                menuOpen = false; pendingInfoSong = song
+                            })
+                        }
+                    }
+                }
+                HorizontalDivider()
+            }
         }
     }
 
@@ -2338,9 +2413,9 @@ class MainActivity : ComponentActivity() {
                 selectedRemoteTracks = emptyList()
             }) { Text("В очередь") }
             TextButton(onClick = {
-                downloadTracks(selectedRemoteTracks, "Выбранные треки")
+                downloadTracks(selectedRemoteTracks)
                 selectedRemoteTracks = emptyList()
-            }, enabled = !bulkDownloading && !downloading) { Text("Скачать") }
+            }, enabled = !downloading) { Text("Скачать") }
             TextButton(onClick = { openRemotePlaylistPicker(selectedRemoteTracks) }) { Text("В плейлист…") }
         }
     }
@@ -2351,6 +2426,7 @@ class MainActivity : ComponentActivity() {
         val item = selectedRemotePlaylist
         var renaming by remember(item?.kind) { mutableStateOf(false) }
         var selectedMenuOpen by remember(item?.kind) { mutableStateOf(false) }
+        var multiMenuOpen by remember { mutableStateOf(false) }
         if (showLikedTracks) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showLikedTracks = false }) {
@@ -2359,12 +2435,12 @@ class MainActivity : ComponentActivity() {
                 Text("${likedTracks.size}", style = MaterialTheme.typography.bodySmall)
                 ActionIcon(VakoIcon.DOWNLOAD, "Скачать все любимые треки: ${likedTracks.size}",
                     { downloadTracks(likedTracks, "Мне нравится") },
-                    enabled = likedTracks.isNotEmpty() && !bulkDownloading && !likedLoading)
+                    enabled = likedTracks.isNotEmpty() && !downloading && !likedLoading)
                 ActionIcon(VakoIcon.REFRESH, "Обновить любимые треки", ::refreshLikedTracks, enabled = !likedLoading)
             }
             if (likedProgress.isNotBlank()) Text(likedProgress, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (bulkDownloading) TextButton(onClick = { cancelBulk = true }) { Text("Остановить") }
+
             LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(likedTracks, key = { "like:${trackKey(it)}" }) { track -> TrackRow(track, likedTracks) }
             }
@@ -2372,6 +2448,29 @@ class MainActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Ваши плейлисты", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                 ActionIcon(VakoIcon.REFRESH, "Обновить плейлисты Яндекс Музыки", ::loadOwnPlaylists, enabled = !busy)
+                Box {
+                    ActionIcon(VakoIcon.MORE, "Действия с плейлистами", { multiMenuOpen = true })
+                    DropdownMenu(expanded = multiMenuOpen, onDismissRequest = { multiMenuOpen = false }) {
+                        if (selectedRemotePlaylists.isNotEmpty()) {
+                            DropdownMenuItem(text = { Text("Воспроизвести выбранное") }, enabled = !busy,
+                                onClick = { multiMenuOpen = false; playSelectedRemotePlaylists() })
+                            DropdownMenuItem(text = { Text("Скачать выбранные плейлисты") }, enabled = !downloading,
+                                onClick = {
+                                    multiMenuOpen = false
+                                    if (startPlaylistDownloads(ownPlaylists.filter { it.kind in selectedRemotePlaylists })) {
+                                        selectedRemotePlaylists = emptySet()
+                                        remoteView = 4
+                                    }
+                                })
+                            DropdownMenuItem(text = { Text("Снять выбор") }, onClick = {
+                                multiMenuOpen = false; selectedRemotePlaylists = emptySet()
+                            })
+                        } else DropdownMenuItem(text = { Text("Выбрать все плейлисты") },
+                            enabled = ownPlaylists.isNotEmpty(), onClick = {
+                                multiMenuOpen = false; selectedRemotePlaylists = ownPlaylists.map { it.kind }.toSet()
+                            })
+                    }
+                }
             }
             StatusLine()
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2392,8 +2491,13 @@ class MainActivity : ComponentActivity() {
                 items(ownPlaylists, key = { it.kind }) { listItem ->
                     var menuOpen by remember(listItem.owner, listItem.kind) { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).heightIn(min = 56.dp)
-                        .vakoPanel(shape = VakoUi.row)
-                        .combinedClickable(onClick = { openOwnPlaylist(listItem) }, onLongClick = { menuOpen = true })
+                        .vakoPanel(active = listItem.kind in selectedRemotePlaylists, shape = VakoUi.row)
+                        .combinedClickable(onClick = {
+                            if (selectedRemotePlaylists.isNotEmpty()) selectedRemotePlaylists =
+                                if (listItem.kind in selectedRemotePlaylists) selectedRemotePlaylists - listItem.kind
+                                else selectedRemotePlaylists + listItem.kind
+                            else openOwnPlaylist(listItem)
+                        }, onLongClick = { selectedRemotePlaylists = selectedRemotePlaylists + listItem.kind })
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -2403,7 +2507,7 @@ class MainActivity : ComponentActivity() {
                         Box {
                             ActionIcon(VakoIcon.MORE, "Действия с плейлистом ${listItem.title}", { menuOpen = true })
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(text = { Text("Скачать плейлист") }, enabled = !busy && !bulkDownloading,
+                                DropdownMenuItem(text = { Text("Скачать плейлист") }, enabled = !busy && !downloading,
                                     onClick = { menuOpen = false; downloadOwnPlaylist(listItem) })
                                 DropdownMenuItem(text = { Text("Переименовать") }, enabled = !busy,
                                     onClick = { menuOpen = false; openOwnPlaylist(listItem) })
@@ -2422,7 +2526,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(6.dp))
                 Text("${remotePlaylistTracks.size}", style = MaterialTheme.typography.bodySmall)
                 ActionIcon(VakoIcon.DOWNLOAD, "Скачать весь плейлист: ${remotePlaylistTracks.size} треков", ::downloadOwnPlaylist,
-                    enabled = !bulkDownloading && !busy && remotePlaylistTracks.isNotEmpty())
+                    enabled = !downloading && !busy && remotePlaylistTracks.isNotEmpty())
                 Box {
                     ActionIcon(VakoIcon.MORE, "Действия с плейлистом ${item.title}", { selectedMenuOpen = true }, enabled = !busy)
                     DropdownMenu(expanded = selectedMenuOpen, onDismissRequest = { selectedMenuOpen = false }) {
@@ -2435,7 +2539,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (bulkDownloading) TextButton(onClick = { cancelBulk = true }) { Text("Остановить") }
+
             if (renaming) {
                 OutlinedTextField(value = renameInput, onValueChange = { renameInput = it },
                     label = { Text("Название плейлиста") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -2517,6 +2621,25 @@ class MainActivity : ComponentActivity() {
         var sortMenuOpen by remember { mutableStateOf(false) }
         var viewMenuOpen by remember { mutableStateOf(false) }
         var actionsOpen by remember { mutableStateOf(false) }
+        val selectedContainerSongs = remember(libraryView, selectedLocalPlaylists, selectedLocalFolders,
+            selectedFolder, localSongs, playlistNames, libraryRevision, sortMode, sortDescending) {
+            when {
+                libraryView == 1 && selectedLocalPlaylists.isNotEmpty() -> {
+                    val byUri = localSongs.associateBy { it.uri.toString() }
+                    playlistNames.filter { it in selectedLocalPlaylists }
+                        .flatMap { libraryStore.playlistUris(it).mapNotNull(byUri::get) }
+                }
+                libraryView == 2 && selectedLocalFolders.isNotEmpty() -> {
+                    val children = localFolderTree.find(selectedFolder)?.children?.values.orEmpty()
+                    children.filter { it.key in selectedLocalFolders }
+                        .sortedWith(folderComparator())
+                        .flatMap { sortedSongs(it.allSongs()) }
+                }
+                else -> emptyList()
+            }.distinctBy { it.uri }
+        }
+        val hasContainerSelection = (libraryView == 1 && selectedLocalPlaylists.isNotEmpty()) ||
+            (libraryView == 2 && selectedLocalFolders.isNotEmpty())
         VakoSectionHeader(if (scanning) "Сканирование…" else if (libraryView == 1)
             "${playlistNames.size} плейлистов" else "${localSongs.size} файлов") {
             if (libraryView == 0) {
@@ -2527,6 +2650,23 @@ class MainActivity : ComponentActivity() {
             Box {
                 ActionIcon(VakoIcon.MORE, "Действия с медиатекой", { actionsOpen = true })
                 DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                    if (hasContainerSelection) {
+                        DropdownMenuItem(text = { Text("Воспроизвести выбранное") },
+                            enabled = selectedContainerSongs.isNotEmpty(), onClick = {
+                                actionsOpen = false
+                                selectedContainerSongs.firstOrNull()?.let { playLocal(it, selectedContainerSongs) }
+                                selectedLocalFolders = emptySet(); selectedLocalPlaylists = emptySet()
+                            })
+                        DropdownMenuItem(text = { Text("Добавить выбранное в очередь") },
+                            enabled = selectedContainerSongs.isNotEmpty(), onClick = {
+                                actionsOpen = false
+                                appendToQueue(selectedContainerSongs.map(QueueItem::Local), false)
+                                selectedLocalFolders = emptySet(); selectedLocalPlaylists = emptySet()
+                            })
+                        DropdownMenuItem(text = { Text("Снять выбор") }, onClick = {
+                            actionsOpen = false; selectedLocalFolders = emptySet(); selectedLocalPlaylists = emptySet()
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Очередь воспроизведения") },
                         leadingIcon = { VakoVector(VakoIcon.QUEUE, null, Modifier.width(24.dp).height(24.dp)) }, onClick = {
                         actionsOpen = false; showQueue = true; showSound = false
@@ -2599,7 +2739,7 @@ class MainActivity : ComponentActivity() {
                 (if (favoritesEnabled) listOf(7 to "Избранное") else emptyList())).forEach { (index, label) ->
                 VakoChip(label, libraryView == index, onClick = {
                     libraryView = index; selectedPlaylist = ""; selectedBrowseGroup = ""
-                    selectedLocalUris = emptySet(); browseSearch = ""
+                    selectedLocalUris = emptySet(); selectedLocalFolders = emptySet(); selectedLocalPlaylists = emptySet(); browseSearch = ""
                     if (index == 8) refreshMostPlayed()
                 })
             }
@@ -2629,7 +2769,7 @@ class MainActivity : ComponentActivity() {
                 0 -> localSongs.filter { localFilter.isBlank() || it.title.contains(localFilter, true) || it.artist.contains(localFilter, true) }
                 1 -> libraryStore.playlistUris(selectedPlaylist).mapNotNull(byUri::get)
                 2 -> {
-                    val node = buildFolderTree(localSongs).find(selectedFolder)
+                    val node = localFolderTree.find(selectedFolder)
                     if (node == null) emptyList() else if (includeSubfolders) node.allSongs() else node.songs.toList()
                 }
                 3 -> recentUris.mapNotNull(byUri::get)
@@ -2718,6 +2858,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun PlaylistsView() {
         val revision = libraryRevision
@@ -2751,7 +2892,12 @@ class MainActivity : ComponentActivity() {
                 items(playlistNames) { name ->
                     Column {
                         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                            .clickable { selectedPlaylist = name; localRenameInput = name; selectedLocalUris = emptySet() }
+                            .background(if (name in selectedLocalPlaylists) MaterialTheme.colorScheme.primary.copy(alpha = .14f) else Color.Transparent)
+                            .combinedClickable(onClick = {
+                                if (selectedLocalPlaylists.isNotEmpty()) selectedLocalPlaylists =
+                                    if (name in selectedLocalPlaylists) selectedLocalPlaylists - name else selectedLocalPlaylists + name
+                                else { selectedPlaylist = name; localRenameInput = name; selectedLocalUris = emptySet() }
+                            }, onLongClick = { selectedLocalPlaylists = selectedLocalPlaylists + name })
                             .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             VakoVector(VakoIcon.CHEVRON, null, Modifier.width(20.dp).height(20.dp), MaterialTheme.colorScheme.primary)
@@ -2817,9 +2963,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun FoldersView() {
-        val root = remember(localSongs) { buildFolderTree(localSongs) }
+        val root = localFolderTree
         val node = root.find(selectedFolder) ?: root
         val atRoot = node.key.isEmpty()
         var currentFolderMenu by remember(node.key) { mutableStateOf(false) }
@@ -2884,10 +3031,7 @@ class MainActivity : ComponentActivity() {
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
-        val childFolders = node.children.values.sortedWith(
-            if (sortDescending) compareByDescending<FolderNode, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
-            else compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }
-        )
+        val childFolders = remember(node, sortDescending) { node.children.values.sortedWith(folderComparator()) }
         val visibleSongs = remember(node, includeSubfolders, sortMode, sortDescending) {
             sortedSongs(if (atRoot) emptyList() else if (includeSubfolders) node.allSongs() else node.songs.toList())
         }
@@ -2898,12 +3042,18 @@ class MainActivity : ComponentActivity() {
                 items(childFolders, key = { "folder:${it.key}" }) { child ->
                     var folderMenuOpen by remember(child.key) { mutableStateOf(false) }
                     Column {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 10.dp),
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                        .background(if (child.key in selectedLocalFolders) MaterialTheme.colorScheme.primary.copy(alpha = .14f) else Color.Transparent)
+                        .padding(start = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         VakoVector(VakoIcon.FOLDER, null, Modifier.width(20.dp).height(20.dp), MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f).heightIn(min = 48.dp)
-                            .clickable { selectedFolder = child.key; selectedLocalUris = emptySet() },
+                            .combinedClickable(onClick = {
+                                if (selectedLocalFolders.isNotEmpty()) selectedLocalFolders =
+                                    if (child.key in selectedLocalFolders) selectedLocalFolders - child.key else selectedLocalFolders + child.key
+                                else { selectedFolder = child.key; selectedLocalUris = emptySet() }
+                            }, onLongClick = { selectedLocalFolders = selectedLocalFolders + child.key }),
                             verticalArrangement = Arrangement.Center) {
                             Text(if (atRoot) volumeLabel(child.label) else child.label,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
@@ -3410,6 +3560,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(8.dp))
                         Row {
                             Button(onClick = {
+                                MusicDownloadService.discardRetry()
                                 tokenStore.write(tokenInput)
                                 token = tokenStore.read()
                                 tokenInput = ""
@@ -3420,6 +3571,7 @@ class MainActivity : ComponentActivity() {
                             if (token.isNotBlank()) {
                                 Spacer(Modifier.width(8.dp))
                                 TextButton(onClick = {
+                                    MusicDownloadService.discardRetry()
                                     tokenStore.write("")
                                     token = ""
                                     ownPlaylists = emptyList(); selectedRemotePlaylist = null; remotePlaylistTracks = emptyList()
@@ -4100,18 +4252,7 @@ class MainActivity : ComponentActivity() {
                 Text("Повторить только неуспешные (${failedMediaEdits.size})")
             }
         }
-        if (downloading) {
-            Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-        }
-        if (bulkDownloading && bulkTotal > 0) {
-            Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { bulkDone.toFloat() / bulkTotal },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        if (status.isNotBlank() || failedMediaEdits.isNotEmpty() || downloading || bulkDownloading)
+        if (status.isNotBlank() || failedMediaEdits.isNotEmpty())
             Spacer(Modifier.height(4.dp))
     }
 
@@ -4155,7 +4296,7 @@ class MainActivity : ComponentActivity() {
                     if (track.artist.isNotBlank()) Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                ActionIcon(VakoIcon.DOWNLOAD, "Скачать ${track.title}", { download(track) }, enabled = !downloading && !bulkDownloading)
+                ActionIcon(VakoIcon.DOWNLOAD, "Скачать ${track.title}", { download(track) }, enabled = !downloading)
                 ActionIcon(VakoIcon.MORE, "Действия с ${track.title}", { menuOpen = true })
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(text = { Text("Выбрать") }, onClick = {
@@ -4204,7 +4345,7 @@ class MainActivity : ComponentActivity() {
                 addToQueue(QueueItem.Remote(track), false)
             })
             DropdownMenuItem(text = { Text("Скачать") }, onClick = { open = false; download(track) },
-                enabled = !downloading && !bulkDownloading)
+                enabled = !downloading)
             if (source != null) DropdownMenuItem(text = { Text("Убрать из «${source.title}»") }, onClick = {
                 open = false
                 val index = remotePlaylistTracks.indexOfFirst { trackKey(it) == trackKey(track) }

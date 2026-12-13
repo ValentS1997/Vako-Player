@@ -31,6 +31,8 @@ import java.util.concurrent.Future
 /** Owns audio and its Android media session while the activity is in the background. */
 class PlaybackService : Service() {
     interface Listener {
+        fun onArtworkChanged(bitmap: Bitmap?)
+        fun onStatsChanged()
         fun onPrepared(duration: Int)
         fun onCompletion()
         fun onError()
@@ -52,7 +54,12 @@ class PlaybackService : Service() {
     private var artworkJob: Future<*>? = null
     private var artworkGeneration = 0
     private var offlineRequestGeneration = 0
-    private var albumArt: Bitmap? = null
+    private val offlineExecutor = Executors.newSingleThreadExecutor()
+    private var offlineJob: Future<*>? = null
+    private var pendingOfflineQueue: SavedQueueStore.Snapshot? = null
+    private val statsExecutor = Executors.newSingleThreadExecutor()
+    var albumArt: Bitmap? = null
+        private set
     private var canSkipPrevious = false
     private var canSkipNext = false
     private val playbackStats by lazy { PlaybackStatsStore(this) }
@@ -104,6 +111,7 @@ class PlaybackService : Service() {
                         }
                     }
                     AudioManager.AUDIOFOCUS_LOSS -> {
+                        cancelOfflineRequest()
                         ducked = false
                         resumeOnFocusGain = false
                         pauseForFocusLoss()
@@ -176,7 +184,13 @@ class PlaybackService : Service() {
             next.setOnPreparedListener {
                 if (it !== player) return@setOnPreparedListener
                 prepared = true
-                currentLocalUri?.let { local -> runCatching { playbackStats.recordPlay(local) } }
+                currentLocalUri?.let { local ->
+                    statsExecutor.execute {
+                        runCatching { playbackStats.recordPlay(local) }.onSuccess {
+                            artworkHandler.post { listener?.onStatsChanged() }
+                        }
+                    }
+                }
                 if (playWhenPrepared) resume()
                 updateSession()
                 listener?.onPrepared(it.duration.coerceAtLeast(0))
@@ -185,19 +199,22 @@ class PlaybackService : Service() {
                 updateSession()
                 listener?.onCompletion() ?: advanceOffline(1, automatic = true)
             }
-            next.setOnErrorListener { _, _, _ ->
-                updateSession()
-                listener?.onError()
+            next.setOnErrorListener { failed, _, _ ->
+                if (failed === player) handlePlayerError()
                 true
             }
             next.prepareAsync()
             startForeground(notificationId, notification())
         } catch (_: Exception) {
-            releasePlayer()
-            playWhenPrepared = false
-            updateSession()
-            listener?.onError()
+            handlePlayerError()
         }
+    }
+
+    private fun handlePlayerError() {
+        releasePlayer()
+        playWhenPrepared = false
+        updateSession()
+        listener?.onError()
     }
 
     fun toggle() {
@@ -265,6 +282,7 @@ class PlaybackService : Service() {
     }
 
     fun pause() {
+        cancelOfflineRequest()
         playWhenPrepared = false
         resumeOnFocusGain = false
         if (prepared && player?.isPlaying == true) player?.pause()
@@ -318,7 +336,7 @@ class PlaybackService : Service() {
     fun recordSkipIfEarly() {
         val uri = currentLocalUri ?: return
         if (prepared && (player?.currentPosition ?: Int.MAX_VALUE) < 30_000) {
-            runCatching { playbackStats.recordSkip(uri) }
+            statsExecutor.execute { runCatching { playbackStats.recordSkip(uri) } }
         }
     }
 
@@ -341,12 +359,22 @@ class PlaybackService : Service() {
         stopSelf()
     }
 
-    private fun releasePlayer() {
+    private fun cancelOfflineRequest() {
         offlineRequestGeneration++
+        offlineJob?.cancel(true)
+        offlineJob = null
+        pendingOfflineQueue = null
+    }
+
+    private fun releasePlayer() {
+        cancelOfflineRequest()
+        resumeOnFocusGain = false
+        ducked = false
         artworkGeneration++
         artworkJob?.cancel(true)
         artworkJob = null
         albumArt = null
+        listener?.onArtworkChanged(null)
         abandonAudioFocus()
         player?.release()
         player = null
@@ -370,6 +398,7 @@ class PlaybackService : Service() {
             artworkHandler.post {
                 if (MediaSessionPolicy.acceptArtwork(generation, artworkGeneration, title.isNotBlank())) {
                     albumArt = bitmap
+                    listener?.onArtworkChanged(bitmap)
                     updateSession()
                 } else bitmap?.recycle()
             }
@@ -466,7 +495,7 @@ class PlaybackService : Service() {
 
     private fun advanceOffline(direction: Int, automatic: Boolean = false) {
         val saved = SavedQueueStore(this)
-        val snapshot = saved.loadCurrent() ?: return
+        val snapshot = pendingOfflineQueue ?: saved.loadCurrent() ?: return
         if (snapshot.entries.isEmpty()) return
         if (direction < 0 && prepared && (player?.currentPosition ?: 0) > 3000) {
             seekTo(0)
@@ -482,21 +511,35 @@ class PlaybackService : Service() {
         }
         if (direction > 0 && !automatic) recordSkipIfEarly()
         val entry = updated.entries[updated.index]
-        saved.saveCurrent(updated)
-        setQueueCapabilities(QueueNavigator.previous(updated) != null,
-            QueueNavigator.next(updated, false, { 0 }) != null)
-        entry.localUri?.let { play(null, Uri.parse(it), titleForUri(Uri.parse(it)), "На устройстве"); return }
+        fun acceptSelection() {
+            saved.saveCurrent(updated)
+            setQueueCapabilities(QueueNavigator.previous(updated) != null,
+                QueueNavigator.next(updated, false, { 0 }) != null)
+        }
+        cancelOfflineRequest()
+        entry.localUri?.let {
+            val uri = Uri.parse(it)
+            acceptSelection()
+            play(null, uri, titleForUri(uri), "На устройстве")
+            return
+        }
         val track = entry.remote ?: return
-        val requestGeneration = ++offlineRequestGeneration
-        Thread {
-            try {
-                val source = YandexMusic.getAudioSource(track, Quality.MP3_320, TokenStore(this).read())
-                artworkHandler.post {
-                    if (requestGeneration == offlineRequestGeneration)
-                        play(source.url, null, track.title, track.artist, track.coverUri)
+        val requestGeneration = offlineRequestGeneration
+        pendingOfflineQueue = updated
+        offlineJob = offlineExecutor.submit {
+            val result = runCatching { YandexMusic.getAudioSource(track, Quality.MP3_320, TokenStore(this).read()) }
+            artworkHandler.post {
+                if (requestGeneration != offlineRequestGeneration) return@post
+                offlineJob = null
+                pendingOfflineQueue = null
+                result.onSuccess { source ->
+                    acceptSelection()
+                    play(source.url, null, track.title, track.artist, track.coverUri)
+                }.onFailure {
+                    if (player?.isPlaying != true) handlePlayerError()
                 }
-            } catch (_: Exception) { }
-        }.start()
+            }
+        }
     }
 
     private fun titleForUri(uri: Uri): String = try {
@@ -509,7 +552,9 @@ class PlaybackService : Service() {
         cancelSleepTimer()
         releasePlayer()
         artworkExecutor.shutdownNow()
-        playbackStats.close()
+        offlineExecutor.shutdownNow()
+        statsExecutor.execute { playbackStats.close() }
+        statsExecutor.shutdown()
         session.release()
         super.onDestroy()
     }
